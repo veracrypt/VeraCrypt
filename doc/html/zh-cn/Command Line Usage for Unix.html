@@ -45,6 +45,7 @@
 <p><code>veracrypt [OPTIONS] COMMAND</code></p>
 <p><code>veracrypt [OPTIONS] VOLUME_PATH [MOUNT_DIRECTORY]</code></p>
 <p>如果未明确指定命令但给出了卷路径，VeraCrypt会挂载该卷。省略<code>MOUNT_DIRECTORY</code>时，VeraCrypt使用默认挂载目录。</p>
+<p>在Linux和BSD上，VeraCrypt只自动创建和管理默认挂载目录，例如<code>/media/veracrypt2</code>：挂载前缀后跟一个1到64的插槽编号，不带前导零。自定义挂载目录必须事先存在并具有适当权限。例如，<code>/media/veracrypt-backup</code>和<code>/media/veracrypt1/photos</code>都是自定义目录，即使它们的名称以默认前缀开头；VeraCrypt不会自动创建它们、更改其所有权或在卸载后删除它们。</p>
 
 <h4>命令</h4>
 <table border="1" cellspacing="0" cellpadding="1">
@@ -152,6 +153,10 @@
 <td>启动VeraCrypt后台任务。</td>
 </tr>
 <tr>
+<td><em>--cache-favorites</em></td>
+<td>在<code>--auto-mount=favorites</code>操作期间临时缓存密码、PIM和KDF，但不更改已保存的首选项。若要改用已保存的首选项，请指定<code>--load-preferences</code>。有关详细信息，请参阅<a href="Program%20Menu.html">程序菜单</a>。</td>
+</tr>
+<tr>
 <td><em>--display-password</em></td>
 <td>输入时显示密码字符。</td>
 </tr>
@@ -165,7 +170,7 @@
 </tr>
 <tr>
 <td><em>--filesystem=TYPE</em></td>
-<td>要挂载或创建的文件系统类型。挂载时，此类型将传递给系统挂载命令。<em>none</em>禁用文件系统挂载或创建。在Linux上，<em>ntfs3</em>指定使用内核中的ntfs3驱动程序并绕过挂载辅助程序，而<em>kernel-ntfs</em>选择可用的内核NTFS驱动程序（<em>ntfs</em>或<em>ntfs3</em>）。这些Linux驱动程序选择器仅用于挂载；创建新的NTFS卷时请使用<em>NTFS</em>。支持创建的类型取决于平台：Linux支持<em>FAT</em>、<em>Ext2</em>、<em>Ext3</em>、<em>Ext4</em>、<em>NTFS</em>、<em>exFAT</em>和<em>Btrfs</em>；macOS支持<em>FAT</em>、<em>HFS</em>/<em>HFS+</em>/<em>MacOsExt</em>、<em>exFAT</em>和<em>APFS</em>；FreeBSD和Solaris构建支持<em>FAT</em>和<em>UFS</em>。创建非FAT文件系统需要可用的相应系统格式化工具。</td>
+<td>要挂载或创建的文件系统类型。挂载时，此类型将传递给系统挂载命令。<em>none</em>禁用文件系统挂载或创建。在Linux上，<em>ntfs3</em>指定使用内核中的ntfs3驱动程序并绕过挂载辅助程序，而<em>kernel-ntfs</em>选择可用的内核NTFS驱动程序（<em>ntfs</em>或<em>ntfs3</em>）；类似地，<em>kernel-exfat</em>指定使用内核中的exFAT驱动程序并绕过<em>mount.exfat-fuse</em>辅助程序。这些Linux驱动程序选择器仅用于挂载；创建新卷时请使用<em>NTFS</em>或<em>exFAT</em>。支持创建的类型取决于平台：Linux支持<em>FAT</em>、<em>Ext2</em>、<em>Ext3</em>、<em>Ext4</em>、<em>NTFS</em>、<em>exFAT</em>和<em>Btrfs</em>；macOS支持<em>FAT</em>、<em>HFS</em>/<em>HFS+</em>/<em>MacOsExt</em>、<em>exFAT</em>和<em>APFS</em>；FreeBSD和Solaris构建支持<em>FAT</em>和<em>UFS</em>。创建非FAT文件系统需要可用的相应系统格式化工具。</td>
 </tr>
 <tr>
 <td><em>-f</em> 或 <em>--force</em></td>
@@ -197,7 +202,7 @@
 </tr>
 <tr>
 <td><em>-m OPTION1[,OPTION2,...]</em> 或 <em>--mount-options=OPTION1[,OPTION2,...]</em></td>
-<td>设置VeraCrypt卷挂载选项。支持的选项为<em>headerbak</em>、<em>nokernelcrypto</em>、<em>readonly</em>或<em>ro</em>、<em>system</em>，以及<em>timestamp</em>或<em>ts</em>。在Linux上，检测到NTFS且未指定文件系统类型时，<em>kernelntfs</em>会为当前挂载启用内核NTFS驱动程序选择。只读保护同时适用于解密设备和文件系统。需要进行日志恢复写入的文件系统可能拒绝以只读方式挂载。</td>
+<td>设置VeraCrypt卷挂载选项。支持的选项为<em>headerbak</em>、<em>nokernelcrypto</em>、<em>readonly</em>或<em>ro</em>、<em>system</em>，以及<em>timestamp</em>或<em>ts</em>。在Linux上，检测到NTFS且未指定文件系统类型时，<em>kernelntfs</em>会为当前挂载启用内核NTFS驱动程序选择。在Linux上，检测到exFAT且未指定文件系统类型时，<em>kernelexfat</em>会为当前挂载启用内核exFAT驱动程序选择。只读保护同时适用于解密设备和文件系统。需要进行日志恢复写入的文件系统可能拒绝以只读方式挂载。</td>
 </tr>
 <tr>
 <td><em>--new-hash=HASH</em></td>
