@@ -1144,7 +1144,7 @@ namespace VeraCrypt
 		return -ENOENT;
 	}
 
-#ifdef TC_LINUX
+#if defined (TC_LINUX) || defined (TC_MACOSX)
 	static int fuse_service_fsync (const char *path, int datasync, struct fuse_file_info *fi)
 	{
 		try
@@ -1152,14 +1152,15 @@ namespace VeraCrypt
 			if (!FuseService::CheckAccessRights())
 				return -EACCES;
 
-			// Loop devices turn block-layer flushes into fsync requests on the volume image.
-			// Data written by WriteVolumeSectors() reaches the backing storage only when it is synced.
+			// Loop devices (Linux) and the disk image attached with hdiutil (macOS) turn
+			// block-layer flushes into fsync requests on the volume image. Data written by
+			// WriteVolumeSectors() reaches the backing storage only when it is synced.
 			if (strcmp (path, FuseService::GetVolumeImagePath()) == 0)
 				FuseService::FlushVolume();
 		}
 		catch (...)
 		{
-			// Never return -ENOSYS, even if the backing storage does: Linux FUSE would then
+			// Never return -ENOSYS, even if the backing storage does: FUSE would then
 			// report success for every later fsync on this mount without forwarding it.
 			int error = FuseService::ExceptionToErrorCode();
 			return error == -ENOSYS ? -EIO : error;
@@ -1790,7 +1791,7 @@ namespace VeraCrypt
 
 		fuse_service_oper.access = fuse_service_access;
 		fuse_service_oper.destroy = fuse_service_destroy;
-#ifdef TC_LINUX
+#if defined (TC_LINUX) || defined (TC_MACOSX)
 		fuse_service_oper.fsync = fuse_service_fsync;
 #endif
 		fuse_service_oper.getattr = fuse_service_getattr;

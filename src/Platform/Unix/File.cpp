@@ -119,6 +119,13 @@ namespace VeraCrypt
 	void File::Flush () const
 	{
 		if_debug (ValidateState());
+#ifdef TC_MACOSX
+		// fsync() on macOS only hands the data to the drive, which may keep it in its cache.
+		// F_FULLFSYNC also asks the drive to write it to permanent storage. File systems and
+		// devices that do not support it fail the request; fall back to fsync() for them.
+		if (fcntl (FileHandle, F_FULLFSYNC) == 0)
+			return;
+#endif
 		throw_sys_sub_if (fsync (FileHandle) != 0, wstring (Path));
 	}
 
