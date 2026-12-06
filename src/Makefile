@@ -47,6 +47,14 @@ export CXX ?= g++
 export AS := yasm
 export RANLIB ?= ranlib
 
+# CFLAGS, CXXFLAGS, CPPFLAGS and LDFLAGS from the environment, as set by
+# distribution build systems, are added after VeraCrypt's own flags (before
+# TC_EXTRA_*).
+ENV_CFLAGS := $(if $(filter environment,$(origin CFLAGS)),$(CFLAGS))
+ENV_CXXFLAGS := $(if $(filter environment,$(origin CXXFLAGS)),$(CXXFLAGS))
+ENV_CPPFLAGS := $(if $(filter environment,$(origin CPPFLAGS)),$(CPPFLAGS))
+ENV_LDFLAGS := $(if $(filter environment,$(origin LDFLAGS)),$(LDFLAGS))
+
 export CFLAGS := -Wall
 export CXXFLAGS := -Wall -Wno-unused-parameter
 C_CXX_FLAGS := -MMD -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -D_LARGE_FILES -I$(BASE_DIR) -I$(BASE_DIR)/Crypto -DARGON2_NO_THREADS -I$(BASE_DIR)/Crypto/Argon2/include
@@ -591,9 +599,9 @@ export VC_FUSE_VERSION := $(shell $(PKG_CONFIG) --modversion $(VC_FUSE_PACKAGE) 
 
 #------ Common configuration ------
 
-CFLAGS := $(C_CXX_FLAGS) $(CFLAGS) $(TC_EXTRA_CFLAGS)
-CXXFLAGS := $(C_CXX_FLAGS) $(CXXFLAGS) $(TC_EXTRA_CXXFLAGS)
-LFLAGS := $(LFLAGS) $(TC_EXTRA_LFLAGS)
+CFLAGS := $(C_CXX_FLAGS) $(CFLAGS) $(ENV_CPPFLAGS) $(ENV_CFLAGS) $(TC_EXTRA_CFLAGS)
+CXXFLAGS := $(C_CXX_FLAGS) $(CXXFLAGS) $(ENV_CPPFLAGS) $(ENV_CXXFLAGS) $(TC_EXTRA_CXXFLAGS)
+LFLAGS := $(LFLAGS) $(ENV_LDFLAGS) $(TC_EXTRA_LFLAGS)
 
 #------ Reproducible build configuration ------
 # Goal: byte-identical binaries from identical sources regardless of build
