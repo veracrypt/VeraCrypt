@@ -47,6 +47,15 @@ export CXX ?= g++
 export AS := yasm
 export RANLIB ?= ranlib
 
+# CFLAGS, CXXFLAGS, CPPFLAGS and LDFLAGS from the environment, as set by
+# distribution build systems, are added after VeraCrypt's own flags (before
+# TC_EXTRA_*).
+# $(value) keeps $$ for the sub-makes (e.g. -Wl,-rpath,'$$ORIGIN/../lib').
+ENV_CFLAGS := $(if $(filter environment,$(origin CFLAGS)),$(value CFLAGS))
+ENV_CXXFLAGS := $(if $(filter environment,$(origin CXXFLAGS)),$(value CXXFLAGS))
+ENV_CPPFLAGS := $(if $(filter environment,$(origin CPPFLAGS)),$(value CPPFLAGS))
+ENV_LDFLAGS := $(if $(filter environment,$(origin LDFLAGS)),$(value LDFLAGS))
+
 export CFLAGS := -Wall
 export CXXFLAGS := -Wall -Wno-unused-parameter
 C_CXX_FLAGS := -MMD -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -D_LARGE_FILES -I$(BASE_DIR) -I$(BASE_DIR)/Crypto -DARGON2_NO_THREADS -I$(BASE_DIR)/Crypto/Argon2/include
@@ -352,8 +361,8 @@ $(error Specified SDK version was not found, ensure your active developer direct
 		C_CXX_FLAGS += -DVC_MACOSX_FUSET
 	endif
 
-	export CFLAGS_ARM64 := $(CFLAGS) $(C_CXX_FLAGS) -arch arm64 -march=armv8-a+crypto
-	export CFLAGS_X64 := $(CFLAGS) $(C_CXX_FLAGS) -arch x86_64
+	export CFLAGS_ARM64 := $(CFLAGS) $(C_CXX_FLAGS) $(ENV_CPPFLAGS) $(ENV_CFLAGS) -arch arm64 -march=armv8-a+crypto
+	export CFLAGS_X64 := $(CFLAGS) $(C_CXX_FLAGS) $(ENV_CPPFLAGS) $(ENV_CFLAGS) -arch x86_64
 
 	# Set x86 assembly flags (-msse2, -mssse3, -msse4.1)
 	# Apply flags if SIMD_SUPPORTED is 1 or if not in local development build (we are creating universal binary in this case)
@@ -591,9 +600,9 @@ export VC_FUSE_VERSION := $(shell $(PKG_CONFIG) --modversion $(VC_FUSE_PACKAGE) 
 
 #------ Common configuration ------
 
-CFLAGS := $(C_CXX_FLAGS) $(CFLAGS) $(TC_EXTRA_CFLAGS)
-CXXFLAGS := $(C_CXX_FLAGS) $(CXXFLAGS) $(TC_EXTRA_CXXFLAGS)
-LFLAGS := $(LFLAGS) $(TC_EXTRA_LFLAGS)
+CFLAGS := $(C_CXX_FLAGS) $(CFLAGS) $(ENV_CPPFLAGS) $(ENV_CFLAGS) $(TC_EXTRA_CFLAGS)
+CXXFLAGS := $(C_CXX_FLAGS) $(CXXFLAGS) $(ENV_CPPFLAGS) $(ENV_CXXFLAGS) $(TC_EXTRA_CXXFLAGS)
+LFLAGS := $(LFLAGS) $(ENV_LDFLAGS) $(TC_EXTRA_LFLAGS)
 
 #------ Reproducible build configuration ------
 # Goal: byte-identical binaries from identical sources regardless of build

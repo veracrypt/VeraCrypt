@@ -149,6 +149,14 @@ use that checkout's HEAD timestamp.
 Both the generated .deb and .rpm packages are reproducible, including with
 older RPM versions that lack the SOURCE_DATE_EPOCH/_buildhost build macros.
 
+Build flags note: CFLAGS, CXXFLAGS, CPPFLAGS and LDFLAGS exported in the
+environment are added after VeraCrypt's own flags; write $ as $$, for example
+LDFLAGS="-Wl,-rpath,'\$\$ORIGIN/../lib'". On the make command line, CFLAGS and
+CXXFLAGS replace VeraCrypt's flags and CPPFLAGS and LDFLAGS are not added; use
+TC_EXTRA_CFLAGS, TC_EXTRA_CXXFLAGS and TC_EXTRA_LFLAGS there. These flags
+change the build output: to reproduce a release, use the same flags as that
+build.
+
 By default, a universal executable supporting both graphical and text user
 interface (through the switch --text) is built.
 On Linux, a console-only executable, which requires no GUI library, can be
