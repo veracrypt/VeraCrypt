@@ -152,6 +152,15 @@ int wmain (int argc, wchar_t **argv)
 	}
 	Removed ("retry", header);
 
+	// A file that must be kept is no failure, even if it is in use
+	{
+		Write (header + "Priority=Normal\r\n");
+		SystemEncryptionFiles::Handle file (CreateFileW (File ().c_str (), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL));
+		Require (file.Value != INVALID_HANDLE_VALUE, "kept file in use", "open", GetLastError ());
+		Unregister ("kept file in use");
+		Require (Exists (), "kept file in use", "the file must be kept");
+	}
+
 	printf ("PASS: %d checks\n", Checks);
 	return 0;
 }

@@ -314,6 +314,13 @@ namespace VeraCrypt { namespace SystemEncryptionSetup
 	// deleted through a single handle that excludes writers.
 	inline DWORD DeleteEmptyConfiguration (const std::wstring &file)
 	{
+		// Requesting delete access fails while another program is reading the file.
+		// Do not request it for a file that must be kept.
+		std::vector<unsigned char> data;
+		DWORD error = SystemEncryptionFiles::ReadWhole (file, data, 4096);
+		if (error == ERROR_FILE_TOO_LARGE || (error == ERROR_SUCCESS && !IsEmptyConfiguration (data)))
+			return ERROR_SUCCESS;
+
 		SystemEncryptionFiles::Handle handle;
 		for (DWORD attempt = 0; handle.Value == INVALID_HANDLE_VALUE; ++attempt)
 		{
@@ -321,7 +328,7 @@ namespace VeraCrypt { namespace SystemEncryptionSetup
 				OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
 			if (handle.Value != INVALID_HANDLE_VALUE)
 				break;
-			DWORD error = GetLastError ();
+			error = GetLastError ();
 			if (SystemEncryptionFiles::Missing (error))
 				return ERROR_SUCCESS;
 			// A virus scanner can briefly keep the file open after it was modified.
@@ -334,8 +341,7 @@ namespace VeraCrypt { namespace SystemEncryptionSetup
 			return GetLastError ();
 		if (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
 			return ERROR_SUCCESS;
-		std::vector<unsigned char> data;
-		DWORD error = SystemEncryptionFiles::Read (handle.Value, data, 4096);
+		error = SystemEncryptionFiles::Read (handle.Value, data, 4096);
 		if (error == ERROR_FILE_TOO_LARGE)
 			return ERROR_SUCCESS;
 		if (error != ERROR_SUCCESS || !IsEmptyConfiguration (data))
