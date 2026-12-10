@@ -277,9 +277,82 @@ namespace VeraCrypt { namespace SystemEncryptionSetup
 		return result;
 	}
 
+	// Whether a file contains nothing but the header of the [SetupConfig] section.
+	// Anything else, including a comment, was not written by VeraCrypt.
+	inline bool IsEmptyConfiguration (const std::vector<unsigned char> &data)
+	{
+		const bool utf16 = data.size () >= 2 && data[0] == 0xff && data[1] == 0xfe;
+		const bool utf8 = data.size () >= 3 && data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf;
+		const size_t step = utf16 ? 2 : 1;
+		if (data.size () % step)
+			return false;
+		std::wstring text;
+		for (size_t i = utf16 ? 2 : (utf8 ? 3 : 0); i < data.size (); i += step)
+			text += (wchar_t) (utf16 ? data[i] | (data[i + 1] << 8) : data[i]);
+
+		bool section = false;
+		for (size_t start = 0; start < text.size (); )
+		{
+			size_t end = text.find_first_of (L"\r\n", start);
+			if (end == std::wstring::npos)
+				end = text.size ();
+			const std::wstring line = text.substr (start, end - start);
+			const size_t first = line.find_first_not_of (L" \t"), last = line.find_last_not_of (L" \t");
+			if (first != std::wstring::npos)
+			{
+				if (CompareStringOrdinal (line.c_str () + first, (int) (last - first + 1), L"[SetupConfig]", -1, TRUE) != CSTR_EQUAL)
+					return false;
+				section = true;
+			}
+			start = end + 1;
+		}
+		return section;
+	}
+
+	// Feature updates of Windows have been seen to fail with error 0xC190012E if
+	// SetupConfig.ini exists but contains no value. The file is inspected and
+	// deleted through a single handle that excludes writers.
+	inline DWORD DeleteEmptyConfiguration (const std::wstring &file)
+	{
+		// Requesting delete access fails while another program is reading the file.
+		// Do not request it for a file that must be kept.
+		std::vector<unsigned char> data;
+		DWORD error = SystemEncryptionFiles::ReadWhole (file, data, 4096);
+		if (error == ERROR_FILE_TOO_LARGE || (error == ERROR_SUCCESS && !IsEmptyConfiguration (data)))
+			return ERROR_SUCCESS;
+
+		SystemEncryptionFiles::Handle handle;
+		for (DWORD attempt = 0; handle.Value == INVALID_HANDLE_VALUE; ++attempt)
+		{
+			handle.Value = CreateFileW (file.c_str (), GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, NULL,
+				OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+			if (handle.Value != INVALID_HANDLE_VALUE)
+				break;
+			error = GetLastError ();
+			if (SystemEncryptionFiles::Missing (error))
+				return ERROR_SUCCESS;
+			// A virus scanner can briefly keep the file open after it was modified.
+			if (error != ERROR_SHARING_VIOLATION || attempt >= 20)
+				return error;
+			Sleep (100);
+		}
+		BY_HANDLE_FILE_INFORMATION info;
+		if (!GetFileInformationByHandle (handle.Value, &info))
+			return GetLastError ();
+		if (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+			return ERROR_SUCCESS;
+		error = SystemEncryptionFiles::Read (handle.Value, data, 4096);
+		if (error == ERROR_FILE_TOO_LARGE)
+			return ERROR_SUCCESS;
+		if (error != ERROR_SUCCESS || !IsEmptyConfiguration (data))
+			return error;
+		return SystemEncryptionFiles::DeleteOpenedFile (handle.Value, false);
+	}
+
 	// Remove only the values that VeraCrypt recognizes as its own. PostOOBE is
 	// removed first, as it can name the script of VeraCrypt 1.26.29 and older, and
-	// a failure to remove one value does not prevent removing the other one.
+	// a failure to remove one value does not prevent removing the other one. Also
+	// remove the file if this leaves it empty, or if an older version did.
 	inline DWORD Unregister (const Registration &registration)
 	{
 		const std::wstring file = ConfigPath (registration);
@@ -311,7 +384,7 @@ namespace VeraCrypt { namespace SystemEncryptionSetup
 			if (result == ERROR_SUCCESS)
 				result = error;
 		}
-		return result;
+		return result == ERROR_SUCCESS ? DeleteEmptyConfiguration (file) : result;
 	}
 
 } }
