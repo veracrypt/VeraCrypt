@@ -152,6 +152,25 @@ int wmain (int argc, wchar_t **argv)
 	}
 	Removed ("retry", header);
 
+	// UpdateSetupConfigFile reads ReflectDrivers again while a reader may still be open.
+	{
+		Write (header + drivers + script);
+		SystemEncryptionFiles::Handle reader (CreateFileW (File ().c_str (), GENERIC_READ,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL));
+		Require (reader.Value != INVALID_HANDLE_VALUE, "shared reader", "open", GetLastError ());
+		DWORD flags = 0;
+		BOOL ok = GetVolumeInformationByHandleW (reader.Value, NULL, 0, NULL, NULL, &flags, NULL, 0);
+		Require (ok != FALSE, "shared reader", "volume flags", GetLastError ());
+		Unregister ("shared reader");
+		if (flags & FILE_SUPPORTS_POSIX_UNLINK_RENAME)
+		{
+			std::wstring value;
+			DWORD error = SystemEncryptionSetup::GetValue (File (), L"ReflectDrivers", value);
+			Require (error == ERROR_SUCCESS && value.empty (), "shared reader", "verify removal", error);
+		}
+	}
+	Require (!Exists (), "shared reader", "the file must be removed");
+
 	// A file that must be kept is no failure, even if it is in use
 	{
 		Write (header + "Priority=Normal\r\n");

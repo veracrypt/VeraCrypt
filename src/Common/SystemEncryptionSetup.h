@@ -346,7 +346,7 @@ namespace VeraCrypt { namespace SystemEncryptionSetup
 			return ERROR_SUCCESS;
 		if (error != ERROR_SUCCESS || !IsEmptyConfiguration (data))
 			return error;
-		return SystemEncryptionFiles::DeleteOpenedFile (handle.Value, false);
+		return SystemEncryptionFiles::DeleteOpenedFile (handle.Value, true);
 	}
 
 	// Remove only the values that VeraCrypt recognizes as its own. PostOOBE is
