@@ -1079,7 +1079,7 @@
     <entry lang="zh-cn" key="SYS_LOADER_RESTORE_FAILED">恢复原来的系统启动管理器时失败。\n\n请使用您的 VeraCrypt 救援盘（'Repair Options' &gt; 'Restore original system loader'）或者 Windows 安装盘来清除 VeraCrypt 启动管理器。</entry>
     <entry lang="zh-cn" key="SYS_LOADER_UNAVAILABLE_FOR_RESCUE_DISK">原来的系统引导器没有保存到救援盘上（可能原因：备份文件丢失）。</entry>
     <entry lang="zh-cn" key="ERROR_MBR_PROTECTED">写入 MBR 扇区时失败。\n\n您的 BIOS 可能设置为保护了 MBR 扇区或一些还原软件也会保护 MBR。请确认没有安装保护 MBR 的还原软件和检查您的 BIOS 设置（启动计算机后按 F2，Delete，或 Esc）中的 MBR/反病毒保护。</entry>
-    <entry lang="zh-cn" key="BOOT_LOADER_FINGERPRINT_CHECK_FAILED">警告：验证VeraCrypt 启动管理器的指纹失败!\n您的磁盘可能已被攻击者篡改("Evil Maid" 攻击)。\n\n如果您使用救援盘恢复了VeraCrypt 启动管理器或者使用了一个不同版本的VeraCrypt，也可能出现此错误消息。\n\n建议您立即更新密码并还原成原来的VeraCrypt 启动管理器。推荐重新安装VeraCrypt并采取措施阻止非信任的用户访问设备。</entry>
+    <entry lang="zh-cn" key="BOOT_LOADER_FINGERPRINT_CHECK_FAILED">警告：VeraCrypt 引导加载程序的指纹验证失败！\n您的磁盘可能已被攻击者篡改（“Evil Maid”攻击）。\n\n如果您使用由其他版本的 VeraCrypt 创建的救援盘恢复了 VeraCrypt 引导加载程序，也可能出现此警告。\n\n建议您立即修改密码。此操作也会恢复正确的 VeraCrypt 引导加载程序。此外，建议您重新安装 VeraCrypt，并采取措施防止不受信任的第三方访问此计算机。</entry>
     <entry lang="zh-cn" key="BOOT_LOADER_VERSION_INCORRECT_PREFERENCES">所要求版本的 VeraCrypt 启动管理器当前没有安装。这可能导致某些设置无法保存。</entry>
     <entry lang="zh-cn" key="CUSTOM_BOOT_LOADER_MESSAGE_HELP">提示：在某些环境，您可能希望避免外人（攻击者）在您启动计算机时看到您使用 VeraCrypt 加密了系统。上面的选项允许您自定义 VeraCrypt 启动管理器屏幕以避免此类事情发生。如果您启用了第一个选项，在启动验证屏幕不会显示任何文本（即时输入错误密码也不会提示）。在输入密码的时候计算机看起来就像被冻结的一样。此外，也可以显示自定义的信息来误导攻击者。例如，例如“Missing operating system”之类的英文信息（这个信息在 Windows 启动管理器未发现启动分区的时候显示）。然而，必须要提醒的是，如果攻击者分析硬盘的内容，他仍然可以发现硬盘上存在 VeraCrypt 启动管理器。</entry>
     <entry lang="zh-cn" key="CUSTOM_BOOT_LOADER_MESSAGE_PROMPT">警告：请记住，如果您启用此选项，VeraCrypt 启动管理器不会显示任何文本（即便是输错密码也不会显示任何文本）。计算机在够输入密码的时候计算机看起来就像被冻结（没有响应）一样（光标不会移动并且在按下按键的时候也不会显示掩码）。\n\n您确认要启用此选项吗？</entry>
@@ -1251,8 +1251,8 @@
     <entry lang="zh-cn" key="CONFIRM_CASCADE_FOR_SYS_ENCRYPTION">警告：如果您使用一种级联算法加密操作系统，您可能会遇到以下问题：\n\n1）VeraCrypt 启动管理器体积偏大，因此驱动器的第一个柱面可能无法容纳 VeraCrypt 启动管理器的备份。因此，当其损坏的时候（这个可能会经常发生，例如，在某些程序的有设计缺陷的反隐私操作情况下），您将需要使用 VeraCrypt 救援盘启动和修复 VeraCrypt 启动管理器。\n\n2）在一些计算机上，导致休眠时间过长。\n\n这些潜在的问题可以通过选择一种非级联算法（例如 AES）来预防。\n\n您真的要坚持继续使用级联算法吗？</entry>
     <entry lang="zh-cn" key="NOTE_CASCADE_FOR_SYS_ENCRYPTION">如果您遇到任何前面描述的问题，请解密该分区/驱动器（如果已加密）并使用一种非级联算法加密（例如 AES）。</entry>
     <entry lang="zh-cn" key="UPDATE_TC_IN_DECOY_OS_FIRST">警告：安全考虑，在更新隐形系统中的 VeraCrypt 之前，您应当先更新迷惑系统中的 VeraCrypt。\n\n可以这样实现：启动到迷惑系统，运行 VeraCrypt 安装程序。之后启动到隐形系统和运行 VeraCrypt 安装程序。\n\n注意：迷惑系统和隐形系统共用一个启动管理器。如果您仅在隐形系统升级 VeraCrypt，迷惑系统的 VeraCrypt 驱动版本则与 VeraCrypt 启动管理器的版本不同，亦可能暗示在电脑上存在隐形系统。\n\n\n您确认要继续吗？</entry>
-    <entry lang="zh-cn" key="UPDATE_TC_IN_HIDDEN_OS_TOO">VeraCrypt 启动管理器的版本与系统中安装的 VeraCrypt 驱动和程序版本不一致。\n\n您应当运行 VeraCrypt 安装程序（版本号与 VeraCrypt 启动管理器相同）来更新操作系统中的 VeraCrypt。</entry>
-    <entry lang="zh-cn" key="BOOT_LOADER_VERSION_DIFFERENT_FROM_DRIVER_VERSION">启动该系统的 VeraCrypt 启动管理器版本号不同于安装在系统上的 VeraCrypt 设备驱动或 VeraCrypt 应用程序的版本号。请注意，早期版本可能存在一些新版已经修复的 BUG。\n\n如果您并未从救援盘启动，您应当重新安装 VeraCrypt 或者更新到最新的稳定版本（启动管理器也会随之更新）。\n\n如果您从救援盘启动，您应当更新救援盘（“系统”-&gt;“创建救援盘”）。</entry>
+    <entry lang="zh-cn" key="UPDATE_TC_IN_HIDDEN_OS_TOO">VeraCrypt 引导加载程序的版本与系统中安装的 VeraCrypt 驱动和程序版本不一致。\n\n您应当运行 VeraCrypt 安装程序（版本号与 VeraCrypt 引导加载程序相同）来更新操作系统中的 VeraCrypt。</entry>
+    <entry lang="zh-cn" key="BOOT_LOADER_VERSION_DIFFERENT_FROM_DRIVER_VERSION">启动该系统的 VeraCrypt 引导加载程序版本号不同于安装在系统上的 VeraCrypt 设备驱动或 VeraCrypt 应用程序的版本号。请注意，早期版本可能存在一些新版已经修复的 BUG。\n\n如果您并未从救援盘启动，您应当重新安装 VeraCrypt 或者更新到最新的稳定版本（引导加载程序也会随之更新）。\n\n如果您从救援盘启动，您应当更新救援盘（“系统”-&gt;“创建救援盘”）。</entry>
     <entry lang="zh-cn" key="BOOT_LOADER_UPGRADE_OK">VeraCrypt 启动管理器已经成功更新。\n\n强烈建议您重启计算机后选择“系统”-&gt;“创建救援盘”来创建一个新的 VeraCrypt 救援盘（将会包含新版的 VeraCrypt 启动管理器）。</entry>
     <entry lang="zh-cn" key="BOOT_LOADER_UPGRADE_OK_HIDDEN_OS">VeraCrypt 启动管理器已经更新。\n\n强烈建议您启动迷惑操作系统并通过选择菜单“系统” -&gt;“创建救援盘”创建一个新的 VeraCrypt救援盘（将会包含新版本的 VeraCrypt 启动管理器）。</entry>
     <entry lang="zh-cn" key="BOOT_LOADER_UPGRADE_FAILED">更新 VeraCrypt 启动管理器时失败。</entry>
