@@ -202,7 +202,7 @@
 </tr>
 <tr>
 <td><em>-m OPTION1[,OPTION2,...]</em> 或 <em>--mount-options=OPTION1[,OPTION2,...]</em></td>
-<td>设置VeraCrypt卷挂载选项。支持的选项为<em>headerbak</em>、<em>nokernelcrypto</em>、<em>readonly</em>或<em>ro</em>、<em>system</em>，以及<em>timestamp</em>或<em>ts</em>。在Linux上，检测到NTFS且未指定文件系统类型时，<em>kernelntfs</em>会为当前挂载启用内核NTFS驱动程序选择。在Linux上，检测到exFAT且未指定文件系统类型时，<em>kernelexfat</em>会为当前挂载启用内核exFAT驱动程序选择。只读保护同时适用于解密设备和文件系统。需要进行日志恢复写入的文件系统可能拒绝以只读方式挂载。</td>
+<td>设置VeraCrypt卷挂载选项。支持的选项为<em>headerbak</em>、<em>nokernelcrypto</em>、<em>readonly</em>或<em>ro</em>、<em>system</em>，以及<em>timestamp</em>或<em>ts</em>。在Linux上，检测到NTFS且未指定文件系统类型时，<em>kernelntfs</em>或<em>kernel-ntfs</em>会为当前挂载启用内核NTFS驱动程序选择。在Linux上，检测到exFAT且未指定文件系统类型时，<em>kernelexfat</em>或<em>kernel-exfat</em>会为当前挂载启用内核exFAT驱动程序选择。只读保护同时适用于解密设备和文件系统。需要进行日志恢复写入的文件系统可能拒绝以只读方式挂载。</td>
 </tr>
 <tr>
 <td><em>--new-hash=HASH</em></td>
