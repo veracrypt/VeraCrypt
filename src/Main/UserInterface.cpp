@@ -1770,9 +1770,9 @@ const FileManager fileManagers[] = {
 					"   does not alter host-file timestamps, which may be mistakenly interpreted\n"
 					"   to mean that this option does not work).\n"
 #ifdef TC_LINUX
-					"  kernelntfs: Use an available in-kernel NTFS driver when NTFS is\n"
+					"  kernelntfs|kernel-ntfs: Use an available in-kernel NTFS driver when NTFS is\n"
 					"   detected and no filesystem type was supplied.\n"
-					"  kernelexfat: Use the in-kernel exFAT driver when exFAT is\n"
+					"  kernelexfat|kernel-exfat: Use the in-kernel exFAT driver when exFAT is\n"
 					"   detected and no filesystem type was supplied.\n"
 #endif
 					" See also option --fs-options.\n"

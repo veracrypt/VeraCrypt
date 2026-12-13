@@ -16,6 +16,8 @@ mounted through the helper and through mount(8). Checked:
 - readonly is rejected, including in fstab with an rw override; ro in
   fstab can be overridden with rw;
 - -f checks the options and does not mount;
+- NTFS and exFAT driver options are forwarded in --mount-options (including
+  with ro/rw and through fstab) and don't reach the FAT filesystem;
 - the last of ro/rw sets both VeraCrypt's protection and the filesystem;
   repeated -o lists are joined and empty elements ignored.
 """
@@ -23,6 +25,7 @@ mounted through the helper and through mount(8). Checked:
 import argparse
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -103,6 +106,51 @@ def main():
             cmd += ["-o", options]
         return run(cmd)
 
+    stub_dir = work / "stub"
+    stub_dir.mkdir()
+    stub_args_file = work / "stub.args"
+    helper_path = str(Path(args.helper).resolve())
+    installed_helper = shutil.which("mount.veracrypt",
+                                    path="/sbin:/usr/sbin:/bin:/usr/bin")
+
+    def run_with_stub(cmd):
+        """Run cmd in a private mount namespace with a recording /usr/bin/veracrypt."""
+        if stub_args_file.exists():
+            stub_args_file.unlink()
+        stub_script = (
+            "#!/bin/sh\n"
+            "out=" + shlex.quote(str(stub_args_file)) + "\n"
+            ": > \"$out\"\n"
+            "if [ \"$#\" -gt 0 ]; then\n"
+            "    printf '%s\\0' \"$@\" > \"$out\"\n"
+            "fi\n"
+            "exit 0\n"
+        )
+        runner = (
+            "set -e\n"
+            "mount -t tmpfs -o mode=700,exec tmpfs \"$1\"\n"
+            "printf '%s' \"$2\" > \"$1/veracrypt\"\n"
+            "chmod 755 \"$1/veracrypt\"\n"
+            "mount --bind \"$1/veracrypt\" /usr/bin/veracrypt\n"
+            "if [ -n \"$3\" ]; then\n"
+            "    cp \"$4\" \"$1/mount.veracrypt\"\n"
+            "    chmod 755 \"$1/mount.veracrypt\"\n"
+            "    mount --bind \"$1/mount.veracrypt\" \"$3\"\n"
+            "fi\n"
+            "shift 4\n"
+            "exec \"$@\"\n"
+        )
+        r = run(["unshare", "-m", "--propagation", "private",
+                 "sh", "-c", runner, "_",
+                 str(stub_dir), stub_script,
+                 installed_helper or "", helper_path,
+                 *cmd])
+        if not stub_args_file.exists():
+            return r, None
+        raw = stub_args_file.read_bytes()
+        argv = raw.decode("utf-8", "surrogateescape").split("\0")[:-1] if raw else []
+        return r, argv
+
     try:
         r = helper("password=" + PASSWORD)
         c.check("password= mounts", r.returncode == 0 and mounted(), text(r))
@@ -134,6 +182,37 @@ def main():
         c.check("-f checks the options and does not mount",
                 r.returncode == 0 and not mounted(), text(r))
         unmount()
+
+        # Verify the helper forwards kernel driver options in --mount-options
+        # (not merely dropping them) and preserves them alongside ro/rw and fs options.
+        for desc, options, expected_mount_opts, expected_fs_opts in (
+                ("kernelntfs,kernelexfat", pw + ",kernelntfs,kernelexfat",
+                 "kernelntfs,kernelexfat", ""),
+                ("kernel-ntfs,kernel-exfat,ro", pw + ",kernel-ntfs,kernel-exfat,ro",
+                 "kernel-ntfs,kernel-exfat,ro", "ro"),
+                ("ro,kernelntfs,rw,uid=1000", pw + ",ro,kernelntfs,rw,uid=1000",
+                 "kernelntfs", "uid=1000")):
+            r, argv = run_with_stub(["sh", args.helper, str(volume), str(mnt),
+                                     "-o", options])
+            expected = ["--text", "--non-interactive", "--password=" + PASSWORD,
+                        "--mount-options=" + expected_mount_opts,
+                        "--fs-options=" + expected_fs_opts,
+                        str(volume), str(mnt)]
+            c.check("%s forwarded in --mount-options" % desc,
+                    r.returncode == 0 and argv == expected and not mounted(),
+                    text(r) + "argv=%r" % (argv,))
+
+        # FAT rejects these options if the helper passes them to the filesystem;
+        # the real veracrypt binary also rejects unknown --mount-options tokens.
+        for options, read_only in (
+                ("kernelntfs,kernelexfat", False),
+                ("kernel-ntfs,kernel-exfat,ro", True)):
+            r = helper(pw + "," + options)
+            expected_mode = "ro" if read_only else "rw"
+            c.check("%s with FAT" % options,
+                    r.returncode == 0 and mounted() and fs_mode(mnt) == expected_mode,
+                    text(r) + "fs=%s" % fs_mode(mnt))
+            unmount()
 
         # ro/rw: the last one wins for VeraCrypt and the filesystem.
         for desc, options, extra, read_only in (
@@ -173,6 +252,30 @@ def main():
                         "mount.veracrypt: readonly is not supported; use ro" in text(r)
                         and not mounted(), text(r))
             unmount()
+
+        fstab.write_text("%s %s veracrypt %s,kernelntfs,kernel-exfat,ro 0 0\n"
+                         % (source, target, pw))
+        for desc, extra, expected_mount_opts, expect_ro in (
+                ("kernel driver options from fstab", (),
+                 "kernelntfs,kernel-exfat,ro", True),
+                ("kernel driver options from fstab with rw override", ("-o", "rw"),
+                 "kernelntfs,kernel-exfat", False)):
+            r, argv = run_with_stub(["mount", "-n", "--fstab", str(fstab),
+                                     *extra, str(mnt)])
+            fs_opts = None
+            if argv is not None:
+                for a in argv:
+                    if a.startswith("--fs-options="):
+                        fs_opts = [o for o in a.split("=", 1)[1].split(",") if o]
+            leaked = fs_opts is None or any(
+                o in fs_opts for o in ("kernelntfs", "kernel-ntfs",
+                                       "kernelexfat", "kernel-exfat"))
+            ro_ok = fs_opts is not None and (("ro" in fs_opts) == expect_ro)
+            c.check(desc,
+                    r.returncode == 0 and argv is not None
+                    and ("--mount-options=" + expected_mount_opts) in argv
+                    and ro_ok and not leaked and not mounted(),
+                    text(r) + "argv=%r" % (argv,))
 
         r = run(["mount", "-f", "-t", "veracrypt", "-o", pw, str(volume),
                  str(mnt)])

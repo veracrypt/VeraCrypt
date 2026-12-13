@@ -3,7 +3,11 @@
 #
 # Options (comma-separated, as in fstab): ro/rw, fs=, keyfiles=, password=,
 # pim=, protect-hidden=, slot=, system, nokernelcrypto, headerbak,
-# timestamp; anything else goes to the filesystem.
+# timestamp, kernelntfs, kernel-ntfs, kernelexfat, kernel-exfat.
+# kernelntfs/kernel-ntfs and kernelexfat/kernel-exfat apply only when fs=
+# is omitted and blkid detects NTFS/exFAT; use fs=kernel-ntfs or
+# fs=kernel-exfat to force the kernel driver unconditionally.
+# Anything else goes to the filesystem.
 DEV=$1
 MNTPT=$2
 MOUNTOPTS=
@@ -57,7 +61,7 @@ for arg in $OPTSTR; do
 		readonly)
 			# mount(8) doesn't preserve readonly's position relative to rw.
 			die "readonly is not supported; use ro" ;;
-		system|nokernelcrypto|headerbak|timestamp)
+		system|nokernelcrypto|headerbak|timestamp|kernelntfs|kernel-ntfs|kernelexfat|kernel-exfat)
 		                  MOUNTOPTS="${MOUNTOPTS:+$MOUNTOPTS,}$arg" ;;
 		truecrypt)
 			die "TrueCrypt mode is no longer supported" ;;
