@@ -910,7 +910,7 @@ namespace VeraCrypt
 		listCtrl->SetItemState (item, itemState, wxLIST_STATE_SELECTED);
 	}
 
-	VolumeInfoList GraphicUserInterface::MountAllDeviceHostedVolumes (MountOptions &options) const
+	void GraphicUserInterface::MountAllDeviceHostedVolumes (MountOptions &options, AutoMountResult &result) const
 	{
 		// Discard any incoming path before constructing the generic device prompt.
 		options.Path.reset();
@@ -920,24 +920,29 @@ namespace VeraCrypt
 			options.Path.reset();
 
 			if (dialog.ShowModal() != wxID_OK)
-				return VolumeInfoList();
+				return;
 
-			VolumeInfoList mountedVolumes = UserInterface::MountAllDeviceHostedVolumes (options);
+			UserInterface::MountAllDeviceHostedVolumes (options, result);
 
-			if (!mountedVolumes.empty())
-				return mountedVolumes;
+			if (!result.Volumes.empty() || !result.DriverErrors.empty())
+				return;
 		}
 	}
 
 	shared_ptr <VolumeInfo> GraphicUserInterface::MountVolume (MountOptions &options, bool tryCachedPasswords) const
 	{
-		return MountVolumeInternal (options, tryCachedPasswords, false);
+		return MountVolumeInternal (options, tryCachedPasswords, false, false);
+	}
+
+	shared_ptr <VolumeInfo> GraphicUserInterface::MountBatchVolume (MountOptions &options, bool tryCachedPasswords) const
+	{
+		return MountVolumeInternal (options, tryCachedPasswords, false, true);
 	}
 
 	shared_ptr <VolumeInfo> GraphicUserInterface::MountVolumeWithProtectionRecovery (MountOptions &options, const PasswordException &protectionError) const
 	{
 		ShowWarning (protectionError);
-		return MountVolumeInternal (options, false, true);
+		return MountVolumeInternal (options, false, true, true);
 	}
 
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 4 && __GNUC_MINOR__ < 5
@@ -966,7 +971,7 @@ namespace VeraCrypt
 	}
 #endif
 
-	shared_ptr <VolumeInfo> GraphicUserInterface::MountVolumeInternal (MountOptions &options, bool tryCachedPasswords, bool protectionRecovery) const
+	shared_ptr <VolumeInfo> GraphicUserInterface::MountVolumeInternal (MountOptions &options, bool tryCachedPasswords, bool protectionRecovery, bool propagateDriverError) const
 	{
 		CheckRequirementsForMountingVolume();
 
@@ -1152,6 +1157,18 @@ namespace VeraCrypt
 
 			if (autoBackupHeaderUsed && options.UseBackupHeaders)
 				ShowWarning ("HEADER_DAMAGED_AUTO_USED_HEADER_BAK");
+		}
+		catch (const KernelExfatDriverUnavailable &e)
+		{
+			if (propagateDriverError)
+				throw;
+			ShowError (e);
+		}
+		catch (const KernelNtfsDriverUnavailable &e)
+		{
+			if (propagateDriverError)
+				throw;
+			ShowError (e);
 		}
 		catch (exception &e)
 		{

@@ -14,6 +14,7 @@
 #define TC_HEADER_Main_UserInterface
 
 #include "System.h"
+#include <set>
 #include "Core/Core.h"
 #include "Main.h"
 #include "CommandLineInterface.h"
@@ -25,6 +26,16 @@
 
 namespace VeraCrypt
 {
+	struct AutoMountResult
+	{
+		VolumeInfoList Volumes;
+		list <wxString> DriverErrors;
+		set <wstring> FailedDriverPaths;
+
+		bool HasDriverError (const VolumePath &path) const;
+		void AppendDriverError (const VolumePath &path, const Exception &error);
+	};
+
 	class UserInterface : public wxApp
 	{
 	public:
@@ -62,8 +73,9 @@ namespace VeraCrypt
 		virtual shared_ptr <VolumeInfo> MountVolume (MountOptions &options, bool tryCachedPasswords = true) const;
 		virtual shared_ptr <VolumeInfo> MountVolumeThread (MountOptions &options) const { return Core->MountVolume (options);}
 		virtual shared_ptr <VolumeInfo> DismountVolumeThread (shared_ptr <VolumeInfo> volume, bool ignoreOpenFiles, bool interactive = true) const { return Core->DismountVolume (volume, ignoreOpenFiles); }
-		virtual VolumeInfoList MountAllDeviceHostedVolumes (MountOptions &options) const;
-		virtual VolumeInfoList MountAllFavoriteVolumes (MountOptions &options);
+		virtual void MountAllDeviceHostedVolumes (MountOptions &options, AutoMountResult &result) const;
+		virtual void MountAllFavoriteVolumes (MountOptions &options, AutoMountResult &result);
+		virtual void ReportDriverErrors (const list <wxString> &errors) const;
 		virtual void OpenExplorerWindow (const DirectoryPath &path);
 		virtual void RestoreVolumeHeaders (shared_ptr <VolumePath> volumePath) const = 0;
 		virtual void SetPreferences (const UserPreferences &preferences);
@@ -103,6 +115,7 @@ namespace VeraCrypt
 
 	protected:
 		UserInterface ();
+		virtual shared_ptr <VolumeInfo> MountBatchVolume (MountOptions &options, bool tryCachedPasswords = true) const { return MountVolume (options, tryCachedPasswords); }
 		virtual shared_ptr <VolumeInfo> MountVolumeWithProtectionRecovery (MountOptions &options, const PasswordException &protectionError) const { return MountVolume (options); }
 		virtual bool OnExceptionInMainLoop () { throw; }
 		virtual void OnUnhandledException ();
@@ -117,6 +130,8 @@ namespace VeraCrypt
 		UserInterfaceType::Enum InterfaceType;
 
 	private:
+		void ReportMountedVolumes (const VolumeInfoList &volumes) const;
+
 		UserInterface (const UserInterface &);
 		UserInterface &operator= (const UserInterface &);
 	};

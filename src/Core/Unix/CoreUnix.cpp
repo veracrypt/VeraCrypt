@@ -1123,6 +1123,8 @@ namespace VeraCrypt
 	void CoreUnix::ResolveKernelMountOptions (const DevicePath &devicePath, bool mountNtfsWithKernelDriver, bool mountExfatWithKernelDriver,
 		wstring &filesystemType, bool &internalMountOnly) const
 	{
+		// Must stay after OpenVolume(): batch mount scans rely on Kernel*DriverUnavailable
+		// meaning the supplied credentials already unlocked this volume.
 		string requestedFilesystemType = StringConverter::ToLower (StringConverter::ToSingle (filesystemType));
 
 		if (requestedFilesystemType == "ntfs3")

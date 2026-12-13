@@ -1475,7 +1475,7 @@ namespace VeraCrypt
         }
     }
 
-	VolumeInfoList TextUserInterface::MountAllDeviceHostedVolumes (MountOptions &options) const
+	void TextUserInterface::MountAllDeviceHostedVolumes (MountOptions &options, AutoMountResult &result) const
 	{
 		while (true)
 		{
@@ -1490,10 +1490,10 @@ namespace VeraCrypt
 
 			options.EMVSupportEnabled = true;
 
-			VolumeInfoList mountedVolumes = UserInterface::MountAllDeviceHostedVolumes (options);
+			UserInterface::MountAllDeviceHostedVolumes (options, result);
 
-			if (!mountedVolumes.empty())
-				return mountedVolumes;
+			if (!result.Volumes.empty() || !result.DriverErrors.empty())
+				return;
 
 			options.Password.reset();
 			options.Pim = -1;
