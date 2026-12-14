@@ -14,6 +14,10 @@
 #include "Main/Main.h"
 #include "Main/GraphicUserInterface.h"
 #include "MountOptionsDialog.h"
+#ifdef __WXGTK__
+#include <dlfcn.h>
+#include <wx/display.h>
+#endif
 #ifdef TC_MACOSX
 #include "Main/MacOSXWindowTitle.h"
 #else
@@ -87,6 +91,9 @@ namespace VeraCrypt
 #ifdef TC_UNIX
 		, m_showRedBorder(false)
 #endif
+#ifdef __WXGTK__
+		, OptionsViewport (NULL)
+#endif
 	{
 		if (!title.empty())
 			this->SetTitle (title);
@@ -123,6 +130,28 @@ namespace VeraCrypt
 		Fit();
 		Layout();
 		SetMinSize (GetSize());
+
+		// Leave the upper panel and the dialog buttons outside the scrolling area.
+		wxSizer *optionsRow = OptionsPanel->GetContainingSizer();
+		OptionsViewport = new wxScrolledWindow (this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxTAB_TRAVERSAL);
+		OptionsViewport->SetScrollRate (0, GetCharHeight());
+
+		// GTK 3 overlay scroll bars are only drawn while the pointer moves or the view
+		// scrolls, so nothing would show that the options scroll. Use a permanent scroll
+		// bar for this window. The call exists from GTK 3.16 on, so look it up at run time.
+		typedef void (*SetOverlayScrollingFunction) (void *scrolledWindow, int overlayScrolling);
+		SetOverlayScrollingFunction setOverlayScrolling = (SetOverlayScrollingFunction) dlsym (RTLD_DEFAULT, "gtk_scrolled_window_set_overlay_scrolling");
+		if (setOverlayScrolling)
+			setOverlayScrolling (OptionsViewport->GetHandle(), 0);
+
+		optionsRow->Replace (OptionsPanel, OptionsViewport);
+		MainSizer->GetItem (optionsRow, true)->SetProportion (1);
+		OptionsPanel->Reparent (OptionsViewport);
+		wxBoxSizer *contents = new wxBoxSizer (wxVERTICAL);
+		contents->Add (OptionsPanel, 0, wxEXPAND);
+		OptionsViewport->SetSizer (contents);
+		OptionsViewport->Hide();
+		OptionsPanel->Bind (wxEVT_CHILD_FOCUS, &MountOptionsDialog::OnOptionsFocus, this);
 #endif
 
 		NoFilesystemCheckBox->SetValidator (wxGenericValidator (&Options.NoFilesystem));
@@ -279,9 +308,15 @@ namespace VeraCrypt
 	{
 		FreezeScope freeze (this);
 		ProtectionPasswordPanel->Show (event.IsChecked());
+#ifdef __WXGTK__
+		FitOptions();
+		if (event.IsChecked())
+			ProtectionPasswordPanel->SetFocusToPasswordTextCtrl();
+#else
 		Fit();
 		Layout();
 		ProtectionPasswordPanel->SetFocusToPasswordTextCtrl();
+#endif
 	}
 
 	void MountOptionsDialog::OnProtectionHyperlinkClick (wxHyperlinkEvent& event)
@@ -314,11 +349,109 @@ namespace VeraCrypt
 		ProtectionSizer->Show (!ReadOnlyCheckBox->IsChecked());
 		ProtectionPasswordPanel->Show (!ReadOnlyCheckBox->IsChecked() && ProtectionCheckBox->IsChecked());
 
+#ifdef __WXGTK__
+		FitOptions();
+#else
 		Fit();
 		Layout();
 		MainSizer->Fit( this );
+#endif
 		UpdateTitle();
 	}
+
+#ifdef __WXGTK__
+	void MountOptionsDialog::Fit ()
+	{
+		// The password panels call Fit() on this dialog when their contents
+		// change size, for example after "Use PIM" is checked.
+		if (OptionsViewport)
+			FitOptions();
+		else
+			MountOptionsDialogBase::Fit();
+	}
+
+	void MountOptionsDialog::OnOptionsFocus (wxChildFocusEvent& event)
+	{
+		event.Skip();
+		CallAfter (&MountOptionsDialog::ShowFocusedOption);
+	}
+
+	void MountOptionsDialog::ShowFocusedOption ()
+	{
+		// The scroller's only direct child is the full panel. Follow the actual
+		// focused control, including those inside nested panels and static boxes.
+		wxWindow *control = wxWindow::FindFocus();
+		if (!control || !OptionsPanel->IsShown() || !OptionsPanel->IsDescendant (control))
+			return;
+
+		int x, y, dx, dy;
+		OptionsViewport->GetViewStart (&x, &y);
+		OptionsViewport->GetScrollPixelsPerUnit (&dx, &dy);
+		if (dy <= 0)
+			return;
+		int top = OptionsViewport->ScreenToClient (control->GetScreenPosition()).y;
+		int below = top + control->GetSize().y - OptionsViewport->GetClientSize().y;
+		if (top < 0)
+			OptionsViewport->Scroll (x, y - (dy - 1 - top) / dy);
+		else if (below > 0)
+			OptionsViewport->Scroll (x, y + (below + dy - 1) / dy);
+	}
+
+	void MountOptionsDialog::FitOptions ()
+	{
+		if (OptionsPanel->IsShown() && !OptionsViewport->IsShown())
+		{
+			OptionsViewport->Show();
+			// wxGTK builds the native focus chain from the windows that can take the
+			// focus at that time, so the hidden scroller was left out of it. Moving the
+			// scroller in the tab order rebuilds the chain and keeps the options right
+			// after the Options button, where the panel was before.
+			OptionsViewport->MoveAfterInTabOrder (OptionsButton);
+		}
+		else
+			OptionsViewport->Show (OptionsPanel->IsShown());
+
+		if (!OptionsPanel->IsShown())
+		{
+			OptionsViewport->Scroll (0, 0);
+			MountOptionsDialogBase::Fit();
+			Layout();
+			return;
+		}
+
+		// Let the options take spare height without making their full height a minimum.
+		OptionsPanel->InvalidateBestSize();
+		wxSize content = OptionsSizer->GetMinSize();
+		OptionsPanel->SetMinSize (content);
+		const int minimum = GetCharHeight() * 3;
+		OptionsViewport->SetMinSize (wxSize (content.x, minimum));
+		wxSize size = ClientToWindowSize (MainSizer->GetMinSize());
+		size.y += content.y - minimum;
+
+		int display = wxDisplay::GetFromWindow (this);
+		wxRect area = wxDisplay (display == wxNOT_FOUND ? 0 : display).GetClientArea();
+		if (size.y > area.height)
+		{
+			// The options scroll: give the scroll bar its own room beside them.
+			const int bar = wxSystemSettings::GetMetric (wxSYS_VSCROLL_X, this);
+			OptionsViewport->SetMinSize (wxSize (content.x + (bar > 0 ? bar : 0), minimum));
+			size.x = ClientToWindowSize (MainSizer->GetMinSize()).x;
+			size.y = area.height;
+		}
+		SetSize (size);
+		Layout();
+		OptionsViewport->FitInside();
+		if (IsShown())
+		{
+			wxPoint position = GetPosition();
+			if (position.y + GetSize().y > area.GetBottom() + 1)
+				position.y = area.GetBottom() + 1 - GetSize().y;
+			if (position.y < area.y)
+				position.y = area.y;
+			Move (position);
+		}
+	}
+#endif
 
 	void MountOptionsDialog::UpdateTitle ()
 	{
