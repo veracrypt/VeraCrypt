@@ -16,6 +16,9 @@
 #include "Forms.h"
 #include "Main/Main.h"
 #include "VolumePasswordPanel.h"
+#ifdef __WXGTK__
+#include <wx/scrolwin.h>
+#endif
 
 namespace VeraCrypt
 {
@@ -25,6 +28,9 @@ namespace VeraCrypt
 		MountOptionsDialog (wxWindow* parent, MountOptions &options, const wxString &title = wxEmptyString, bool disableMountOptions = false);
 		void OnShow ();
 		void SetProtectionRecovery (bool recovery);
+#ifdef __WXGTK__
+		virtual void Fit ();
+#endif
 		
 #ifdef TC_MACOSX
 		virtual bool ProcessEvent(wxEvent& event);
@@ -42,6 +48,11 @@ namespace VeraCrypt
 		void OnSize (wxSizeEvent& event);
 		void UpdateDialog ();
 		void UpdateTitle ();
+#ifdef __WXGTK__
+		void FitOptions ();
+		void OnOptionsFocus (wxChildFocusEvent& event);
+		void ShowFocusedOption ();
+#endif
 
 #ifdef TC_UNIX
 		// Used for displaying a red border around the dialog window when insecure mode is enabled
@@ -57,6 +68,9 @@ namespace VeraCrypt
 		wxString OptionsButtonLabel;
 		VolumePasswordPanel *PasswordPanel;
 		VolumePasswordPanel *ProtectionPasswordPanel;
+#ifdef __WXGTK__
+		wxScrolledWindow *OptionsViewport;
+#endif
 	};
 }
 
