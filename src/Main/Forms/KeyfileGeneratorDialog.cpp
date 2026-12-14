@@ -39,8 +39,14 @@ namespace VeraCrypt
 
 		MainSizer->SetMinSize (wxSize (-1, Gui->GetCharHeight (this) * 24));
 
+		// The generated code has fitted the dialog to the note before it was wrapped, and a
+		// static box reports the extent of its controls as its best size. Lay the controls out
+		// at their minimum size, drop the best sizes cached from the old layout and fit the
+		// client size again: on GTK, Fit() cannot make a fixed-size dialog smaller.
+		MainSizer->SetDimension (wxPoint (0, 0), wxSize (0, 0));
+		MouseStaticText->InvalidateBestSize();
+		MainSizer->Fit (this);
 		Layout();
-		Fit();
 		Center();
 
 		MouseEventsCounter = 0;
