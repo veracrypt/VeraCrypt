@@ -1,0 +1,259 @@
+name: Build installers
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: Ubuntu 24.04 (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake debhelper libayatana-appindicator3-dev \
+            libfuse3-dev libgtk-3-dev libpcsclite-dev yasm
+
+      - name: Fetch wxWidgets source
+        run: |
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/wx.tar.bz2" \
+            https://github.com/wxWidgets/wxWidgets/releases/download/v3.2.5/wxWidgets-3.2.5.tar.bz2
+          echo "0ad86a3ad3e2e519b6a705248fc9226e3a09bbf069c6c692a02acf7c2d1c6b51  $RUNNER_TEMP/wx.tar.bz2" | sha256sum --check
+          mkdir ../wxWidgets-3.2.5
+          tar -xjf "$RUNNER_TEMP/wx.tar.bz2" -C ../wxWidgets-3.2.5 --strip-components=1
+
+      - name: Build and verify Debian packages
+        env:
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          export MAKEFLAGS="-j$(nproc)"
+          sh src/Build/build_cmake_deb.sh WXSTATIC INDICATOR FUSE3
+          mkdir installers
+          for variant in GUI Console; do
+            packages=(../VeraCrypt_Packaging/"$variant"/Packaging/*.deb)
+            test "${#packages[@]}" -eq 1
+            package="${packages[0]}"
+            test "$(dpkg-deb --field "$package" Architecture)" = "$PACKAGE_ARCH"
+            dpkg-deb --extract "$package" "$RUNNER_TEMP/$variant"
+            "$RUNNER_TEMP/$variant/usr/bin/veracrypt" --text --test
+            cp "$package" installers/
+          done
+          python3 Tests/test_volume_read.py --build-dir src --require-thread-pool
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: installers-ubuntu-24.04-${{ matrix.arch }}
+          path: installers/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    name: macOS universal package
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          brew install pkgconf yasm
+          brew install --cask macfuse
+
+      - name: Fetch wxWidgets source
+        run: |
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/wx.tar.bz2" \
+            https://github.com/wxWidgets/wxWidgets/releases/download/v3.2.10/wxWidgets-3.2.10.tar.bz2
+          echo "d66e929569947a4a5920699539089a9bda83a93e5f4917fb313a61f0c344b896  $RUNNER_TEMP/wx.tar.bz2" | shasum -a 256 -c
+          mkdir ../wxWidgets-3.2.10
+          tar -xjf "$RUNNER_TEMP/wx.tar.bz2" -C ../wxWidgets-3.2.10 --strip-components=1
+
+      - name: Build and package the app
+        env:
+          PKG_CONFIG_PATH: /usr/local/lib/pkgconfig
+        run: |
+          export MAKEFLAGS="-j$(sysctl -n hw.logicalcpu)"
+          export AS="$(command -v yasm)"
+          bash src/Build/build_veracrypt_macosx.sh
+          app=src/Main/VeraCrypt.app
+          lipo "$app/Contents/MacOS/VeraCrypt" -verify_arch arm64 x86_64
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          mkdir installers
+          package="installers/veracrypt-macos-universal-unsigned.pkg"
+          pkgbuild --component "$app" --install-location /Applications "$package"
+          pkgutil --payload-files "$package" > "$RUNNER_TEMP/pkg-payload.txt"
+          grep -F 'VeraCrypt.app/Contents/MacOS/VeraCrypt' "$RUNNER_TEMP/pkg-payload.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: installers-macos-universal-unsigned
+          path: installers/*.pkg
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Windows application build
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install assemblers
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP 'veracrypt-assemblers'
+          New-Item -ItemType Directory -Path $tools
+          $nasmArchive = Join-Path $tools 'nasm.zip'
+          $yasm = Join-Path $tools 'yasm.exe'
+
+          Invoke-WebRequest 'https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/nasm-2.16.03-win64.zip' -OutFile $nasmArchive
+          if ((Get-FileHash $nasmArchive).Hash -ne '3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6') {
+            throw 'NASM archive checksum mismatch'
+          }
+          Expand-Archive -Path $nasmArchive -DestinationPath $tools
+          $nasmDir = Join-Path $tools 'nasm-2.16.03'
+
+          Invoke-WebRequest 'https://www.tortall.net/projects/yasm/releases/yasm-1.3.0-win64.exe' -OutFile $yasm
+          if ((Get-FileHash $yasm).Hash -ne 'd160b1d97266f3f28a71b4420a0ad2cd088a7977c2dd3b25af155652d8d8d91f') {
+            throw 'YASM executable checksum mismatch'
+          }
+
+          # The upstream YASM 1.3.0 binary imports the Visual C++ 2010 runtime.
+          $runtime = Join-Path $tools 'vcredist_x64.exe'
+          Invoke-WebRequest 'https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe' -OutFile $runtime
+          if ((Get-FileHash $runtime).Hash -ne 'f3b7a76d84d23f91957aa18456a14b4e90609e4ce8194c5653384ed38dada6f3') {
+            throw 'Visual C++ runtime checksum mismatch'
+          }
+          $install = Start-Process $runtime -ArgumentList '/q', '/norestart' -Wait -PassThru
+          if ($install.ExitCode -notin 0, 3010) { throw "Visual C++ runtime install failed with exit code $($install.ExitCode)" }
+          & (Join-Path $nasmDir 'nasm.exe') --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $yasm --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $nasmDir, $tools | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build release applications and installer stubs
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\amd64\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { throw 'MSBuild was not found' }
+          foreach ($platform in 'x64', 'ARM64', 'Win32') {
+            & $msbuild src\VeraCrypt.sln /m /p:Configuration=Release "/p:Platform=$platform"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+  attest-linux:
+    name: Attest Linux package provenance
+    needs: linux
+    if: github.ref == 'refs/heads/master' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: installers-ubuntu-*
+          path: installers
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: 'installers/*/*'
+          create-storage-record: false
+
+  attest-macos:
+    name: Attest macOS package provenance
+    needs: macos
+    if: github.ref == 'refs/heads/master' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: installers-macos-universal-unsigned
+          path: installers
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: 'installers/*.pkg'
+          create-storage-record: false
+
+  publish:
+    name: Publish Linux snapshot
+    if: github.ref == 'refs/heads/master' && github.event.repository.private == false
+    needs: attest-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: installers-ubuntu-*
+          path: installers
+          merge-multiple: true
+
+      - name: Publish checked packages and SHA-256 manifest
+        working-directory: installers
+        run: |
+          tag="ci-${GITHUB_SHA:0:12}"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Snapshot $tag already exists."
+            exit 0
+          fi
+          if tagged_commit=$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha 2>/dev/null); then
+            test "$tagged_commit" = "$GITHUB_SHA"
+          fi
+
+          sha256sum -- *.deb > SHA256SUMS
+          gh release create "$tag" --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Linux CI snapshot ${GITHUB_SHA:0:12}" --notes-file - -- *.deb SHA256SUMS <<NOTES
+          Unofficial Ubuntu 24.04 packages for amd64 and arm64.
+          Source: $GITHUB_SHA
+          Build and provenance: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID
+
+          Verify a package with \`gh attestation verify PACKAGE.deb --repo $GH_REPO\`.
+          NOTES
