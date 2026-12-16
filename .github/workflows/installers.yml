@@ -210,12 +210,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: installers-macos-*
+          name: installers-macos-universal-unsigned
           path: installers
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-path: 'installers/*/*'
+          subject-path: 'installers/*.pkg'
           create-storage-record: false
 
   publish:
