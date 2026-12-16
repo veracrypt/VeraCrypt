@@ -10,6 +10,37 @@ included in this archive.
 Note that the license specifies, for example, that a derived work must not be
 called 'TrueCrypt' or 'VeraCrypt'
 
+## GitHub-built packages
+
+The [Build installers workflow](./.github/workflows/installers.yml) runs on
+pushes to `master`, pull requests against `master`, and manual dispatches. All
+build dependencies are installed on GitHub-hosted runners.
+
+- **Ubuntu 24.04** has GUI and console `.deb` packages for amd64 and arm64.
+  Successful builds from `master` publish a snapshot under
+  [GitHub Releases](../../releases), with the source commit, build run, and a
+  `SHA256SUMS` manifest. Choose either the GUI or the console package for your
+  architecture.
+- **macOS 15** has separate Apple silicon and Intel `.pkg` artifacts on the
+  workflow run page. These preview packages require macFUSE and lack a Developer
+  ID installer signature and notarization.
+- **Windows** compiles the x64 and ARM64 applications and Win32 setup projects.
+  A distributable Windows installer requires the signing identity accepted by
+  the release code and a Windows-trusted driver signature.
+
+On the public fork, GitHub attestations identify the workflow and source commit
+that produced packages from `master`. To verify a package downloaded from
+`a7k4xz/VeraCrypt`, replace `PACKAGE.deb` with its filename:
+
+```sh
+gh attestation verify PACKAGE.deb --repo a7k4xz/VeraCrypt \
+  --signer-workflow a7k4xz/VeraCrypt/.github/workflows/installers.yml \
+  --source-ref refs/heads/master --deny-self-hosted-runners
+```
+
+For Ubuntu downloads, you can also compare the package's SHA-256 digest with
+its entry in `SHA256SUMS`. Workflow run artifacts are retained for 14 days.
+
 # Contents
 
 [I. Windows](#i-windows)
