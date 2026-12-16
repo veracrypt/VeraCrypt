@@ -76,17 +76,9 @@ jobs:
           retention-days: 14
 
   macos:
-    name: macOS package (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    name: macOS universal package
+    runs-on: macos-15-intel
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -107,25 +99,24 @@ jobs:
 
       - name: Build and package the app
         env:
-          PACKAGE_ARCH: ${{ matrix.arch }}
           PKG_CONFIG_PATH: /usr/local/lib/pkgconfig
         run: |
           export MAKEFLAGS="-j$(sysctl -n hw.logicalcpu)"
           export AS="$(command -v yasm)"
-          bash src/Build/build_veracrypt_macosx.sh -l
+          bash src/Build/build_veracrypt_macosx.sh
           app=src/Main/VeraCrypt.app
-          lipo -verify_arch "$PACKAGE_ARCH" "$app/Contents/MacOS/VeraCrypt"
+          lipo "$app/Contents/MacOS/VeraCrypt" -verify_arch arm64 x86_64
           codesign --force --sign - "$app"
           codesign --verify --strict "$app"
           mkdir installers
-          package="installers/veracrypt-macos-$PACKAGE_ARCH-unsigned.pkg"
+          package="installers/veracrypt-macos-universal-unsigned.pkg"
           pkgbuild --component "$app" --install-location /Applications "$package"
           pkgutil --payload-files "$package" > "$RUNNER_TEMP/pkg-payload.txt"
           grep -F 'VeraCrypt.app/Contents/MacOS/VeraCrypt' "$RUNNER_TEMP/pkg-payload.txt"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: installers-macos-${{ matrix.arch }}-unsigned
+          name: installers-macos-universal-unsigned
           path: installers/*.pkg
           if-no-files-found: error
           retention-days: 14
@@ -146,6 +137,12 @@ jobs:
         run: |
           choco install nasm yasm --yes --no-progress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Import-Module "$env:ChocolateyInstall\helpers\chocolateyProfile.psm1"
+          Update-SessionEnvironment
+          foreach ($assembler in 'nasm.exe', 'yasm.exe') {
+            $tool = Get-Command $assembler -ErrorAction Stop
+            Split-Path $tool.Source | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
 
       - name: Build release applications and installer stubs
         run: |

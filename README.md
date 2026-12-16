@@ -21,8 +21,8 @@ build dependencies are installed on GitHub-hosted runners.
   [GitHub Releases](../../releases), with the source commit, build run, and a
   `SHA256SUMS` manifest. Choose either the GUI or the console package for your
   architecture.
-- **macOS 15** has separate Apple silicon and Intel `.pkg` artifacts on the
-  workflow run page. These preview packages require macFUSE and lack a Developer
+- **macOS** has a universal Apple silicon and Intel `.pkg` artifact on the
+  workflow run page. The preview package requires macFUSE and lacks a Developer
   ID installer signature and notarization.
 - **Windows** compiles the x64 and ARM64 applications and Win32 setup projects.
   A distributable Windows installer requires the signing identity accepted by
