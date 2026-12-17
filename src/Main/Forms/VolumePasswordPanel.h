@@ -60,16 +60,19 @@ namespace VeraCrypt
 		void OnKeyfilesButtonRightClick (wxMouseEvent& event);
 		void OnKeyfilesButtonRightDown (wxMouseEvent& event);
 		void OnPkcs5PrfChoiceSelected (wxCommandEvent& event) { OnUpdate(); }
-		void OnTextChanged (wxCommandEvent& event) { OnUpdate(); }
+		void OnPasswordMaxLength (wxCommandEvent& event);
+		void OnTextChanged (wxCommandEvent& event);
 		void OnPimChanged  (wxCommandEvent& event) { OnUpdate(); }
 		void OnUsePimCheckBoxClick( wxCommandEvent& event );
 		void OnUpdate () { UpdateEvent.Raise(); }
 		void OnUseKeyfilesCheckBoxClick (wxCommandEvent& event) { OnUpdate(); }
+		void ShowPasswordLengthWarning (bool show);
 		void WipeTextCtrl (wxTextCtrl *textCtrl);
 
 		shared_ptr <KeyfileList> Keyfiles;
 		shared_ptr <Functor> UpdateCallback;
 		bool EnablePimEntry;
+		wxStaticText *PasswordLengthWarningStaticText;
 	};
 }
 

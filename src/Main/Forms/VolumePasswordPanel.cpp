@@ -36,6 +36,14 @@ namespace VeraCrypt
 		PasswordTextCtrl->SetMaxLength (maxPasswordLength);
 		ConfirmPasswordTextCtrl->SetMaxLength (maxPasswordLength);
 
+		// Inline text instead of a dialog so that typing and auto-type are not interrupted
+		PasswordLengthWarningStaticText = new wxStaticText (this, wxID_ANY, CmdLine->ArgUseLegacyPassword
+			? UserInterface::ExceptionToMessage (PasswordLegacyUTF8TooLong (SRC_POS))
+			: UserInterface::ExceptionToMessage (PasswordUTF8TooLong (SRC_POS)));
+		PasswordLengthWarningStaticText->Show (false);
+		GridBagSizer->Add (PasswordLengthWarningStaticText, wxGBPosition (12, 1), wxGBSpan (1, 2), wxBOTTOM, Gui->GetDefaultBorderSize());
+		Connect (wxEVT_COMMAND_TEXT_MAXLEN, wxCommandEventHandler (VolumePasswordPanel::OnPasswordMaxLength), nullptr, this);
+
 		if (!passwordLabel.empty())
 		{
 			PasswordStaticText->SetLabel (passwordLabel);
@@ -458,6 +466,45 @@ namespace VeraCrypt
 		{
 			return false;
 		}
+	}
+
+	void VolumePasswordPanel::OnPasswordMaxLength (wxCommandEvent& event)
+	{
+		if (event.GetEventObject() == PasswordTextCtrl || event.GetEventObject() == ConfirmPasswordTextCtrl)
+			ShowPasswordLengthWarning (true);
+		else
+			event.Skip();
+	}
+
+	void VolumePasswordPanel::OnTextChanged (wxCommandEvent& event)
+	{
+		wxTextPos maxPasswordLength = CmdLine->ArgUseLegacyPassword? VolumePassword::MaxLegacySize : VolumePassword::MaxSize;
+
+		if (PasswordTextCtrl->GetLastPosition() < maxPasswordLength && ConfirmPasswordTextCtrl->GetLastPosition() < maxPasswordLength)
+			ShowPasswordLengthWarning (false);
+
+		OnUpdate();
+	}
+
+	void VolumePasswordPanel::ShowPasswordLengthWarning (bool show)
+	{
+		// Wiping the fields in the destructor changes the text and must not change the layout
+		if (PasswordLengthWarningStaticText->IsShown() == show || IsBeingDeleted())
+			return;
+
+		if (show)
+			PasswordLengthWarningStaticText->Wrap (PasswordTextCtrl->GetSize().GetWidth());
+
+		PasswordLengthWarningStaticText->Show (show);
+
+		wxWindow* layoutParent = TopOwnerParent? TopOwnerParent : GetParent();
+		Layout();
+		Fit();
+		layoutParent->Layout();
+
+		// Dialogs grow to show the warning while wizard pages must keep their size
+		if (layoutParent->IsTopLevel())
+			layoutParent->Fit();
 	}
 
 	void VolumePasswordPanel::WipeTextCtrl (wxTextCtrl *textCtrl)
