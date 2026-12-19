@@ -26,6 +26,7 @@
 #include "Common/PCSCException.h"
 #ifdef TC_UNIX
 #include <errno.h>
+#include <stdlib.h>
 #include "Platform/Unix/Process.h"
 #endif
 #include "Platform/SystemInfo.h"
@@ -609,6 +610,7 @@ namespace VeraCrypt
 		EX2MSG (InvalidSecurityTokenKeyfilePath,	LangString["INVALID_TOKEN_KEYFILE_PATH"]);
 		EX2MSG (HigherVersionRequired,				LangString["NEW_VERSION_REQUIRED"]);
 		EX2MSG (KernelCryptoServiceTestFailed,		LangString["LINUX_EX2MSG_KERNELCRYPTOSERVICETESTFAILED"]);
+		EX2MSG (KernelExfatDriverUnavailable,		LangString["LINUX_KERNEL_EXFAT_DRIVER_UNAVAILABLE"]);
 		EX2MSG (KernelNtfsDriverUnavailable,		LangString["LINUX_KERNEL_NTFS_DRIVER_UNAVAILABLE"]);
 		EX2MSG (KeyfilePathEmpty,					LangString["ERR_KEYFILE_PATH_EMPTY"]);
 		EX2MSG (LoopDeviceSetupFailed,				LangString["LINUX_EX2MSG_LOOPDEVICESETUPFAILED"]);
@@ -757,11 +759,40 @@ namespace VeraCrypt
 		ShowString (message);
 	}
 
-	VolumeInfoList UserInterface::MountAllDeviceHostedVolumes (MountOptions &options) const
+	static wstring NormalizeVolumePathKey (const VolumePath &path)
+	{
+#ifdef TC_UNIX
+		const string singlePath = StringConverter::ToSingle (wstring (path), true);
+		if (!singlePath.empty())
+		{
+			if (char *resolved = realpath (singlePath.c_str(), NULL))
+			{
+				finally_do_arg (char *, resolved, { free (finally_arg); });
+				const wstring normalized = StringConverter::ToWide (resolved, true);
+				if (!normalized.empty())
+					return normalized;
+			}
+		}
+#endif
+		return wstring (path);
+	}
+
+	bool AutoMountResult::HasDriverError (const VolumePath &path) const
+	{
+		return !FailedDriverPaths.empty() && FailedDriverPaths.count (NormalizeVolumePathKey (path)) != 0;
+	}
+
+	void AutoMountResult::AppendDriverError (const VolumePath &path, const Exception &error)
+	{
+		if (FailedDriverPaths.insert (NormalizeVolumePathKey (path)).second)
+			DriverErrors.push_back (wxString (wstring (path)) + L": " + UserInterface::ExceptionToMessage (error));
+	}
+
+	void UserInterface::MountAllDeviceHostedVolumes (MountOptions &options, AutoMountResult &result) const
 	{
 		BusyScope busy (this);
 
-		VolumeInfoList newMountedVolumes;
+		VolumeInfoList &newMountedVolumes = result.Volumes;
 
 		if (!options.MountPoint)
 			options.MountPoint.reset (new DirectoryPath);
@@ -769,6 +800,10 @@ namespace VeraCrypt
 		Core->CoalesceSlotNumberAndMountPoint (options);
 
 		bool sharedAccessAllowed = options.SharedAccessAllowed;
+		finally_do_arg2 (MountOptions *, &options, bool, sharedAccessAllowed, {
+			finally_arg->SharedAccessAllowed = finally_arg2;
+		});
+
 		bool someVolumesShared = false;
 
 		HostDeviceList devices;
@@ -837,6 +872,8 @@ namespace VeraCrypt
 					vulnerableVolumeMounted = true;
 				
 			}
+			catch (const KernelExfatDriverUnavailable &e) { result.AppendDriverError (device.Path, e); }
+			catch (const KernelNtfsDriverUnavailable &e) { result.AppendDriverError (device.Path, e); }
 			catch (DriverError&) { }
 			catch (MissingVolumeData&) { }
 			catch (PasswordException&) { }
@@ -844,7 +881,7 @@ namespace VeraCrypt
 			catch (ExecutedProcessFailed&) { }
 		}
 
-		if (newMountedVolumes.empty())
+		if (newMountedVolumes.empty() && result.DriverErrors.empty())
 		{
 			ShowWarning (LangString [options.Keyfiles && !options.Keyfiles->empty() ? "PASSWORD_OR_KEYFILE_WRONG_AUTOMOUNT" : "PASSWORD_WRONG_AUTOMOUNT"]);
 		}
@@ -865,18 +902,17 @@ namespace VeraCrypt
 
 		if (!newMountedVolumes.empty() && GetPreferences().CloseSecurityTokenSessionsAfterMount)
 			Token::CloseAllSessions();
-
-		return newMountedVolumes;
 	}
 
-	VolumeInfoList UserInterface::MountAllFavoriteVolumes (MountOptions &options)
+	void UserInterface::MountAllFavoriteVolumes (MountOptions &options, AutoMountResult &result)
 	{
 		BusyScope busy (this);
 
 		MountOptions batchOptions (options);
 		batchOptions.UseFavoritePasswordCache = Preferences.CachePasswordDuringMultipleMount || CmdLine->ArgCacheFavorites;
 		finally_do ({ FavoritePasswordCache::Clear(); });
-		VolumeInfoList newMountedVolumes;
+		const size_t initialMountedCount = result.Volumes.size();
+
 		foreach_ref (const FavoriteVolume &favorite, FavoriteVolume::LoadList())
 		{
 			shared_ptr <VolumeInfo> mountedVolume = Core->GetMountedVolume (favorite.Path);
@@ -892,66 +928,74 @@ namespace VeraCrypt
 			MountOptions favoriteOptions (batchOptions);
 			favorite.ToMountOptions (favoriteOptions);
 
+			if (!favoriteOptions.NoFilesystem && result.HasDriverError (favorite.Path))
+				continue;
+
 			bool mountPerformed = false;
-			if (Preferences.NonInteractive)
+			try
 			{
-				BusyScope busy (this);
-				newMountedVolumes.push_back (Core->MountVolume (favoriteOptions));
-				mountPerformed = true;
-			}
-			else
-			{
-				try
+				if (Preferences.NonInteractive)
 				{
 					BusyScope busy (this);
-					newMountedVolumes.push_back (Core->MountVolume (favoriteOptions));
+					result.Volumes.push_back (Core->MountVolume (favoriteOptions));
 					mountPerformed = true;
 				}
-				catch (PasswordException &e)
+				else
 				{
-					CloseSecurityTokenSessionsAfterMountScope closeTokenSessionsScope (Preferences.CloseSecurityTokenSessionsAfterMount);
+					try
+					{
+						BusyScope busy (this);
+						result.Volumes.push_back (Core->MountVolume (favoriteOptions));
+						mountPerformed = true;
+					}
+					catch (const KernelExfatDriverUnavailable&) { throw; }
+					catch (const KernelNtfsDriverUnavailable&) { throw; }
+					catch (PasswordException &e)
+					{
+						CloseSecurityTokenSessionsAfterMountScope closeTokenSessionsScope (Preferences.CloseSecurityTokenSessionsAfterMount);
 
-					// A protection failure accepted the outer credentials. Preserve that
-					// state for UI recovery; otherwise skip the failed cache sweep.
-					bool protectionError = dynamic_cast <ProtectionPasswordIncorrect *> (&e)
-						|| dynamic_cast <ProtectionPasswordKeyfilesIncorrect *> (&e);
-					// Do not add default outer keyfiles to credentials already accepted.
-					if (protectionError && !favoriteOptions.Keyfiles)
-						favoriteOptions.Keyfiles = make_shared <KeyfileList>();
-					shared_ptr <VolumeInfo> volume = protectionError
-						? MountVolumeWithProtectionRecovery (favoriteOptions, e)
-						: MountVolume (favoriteOptions, false);
+						// A protection failure accepted the outer credentials. Preserve that
+						// state for UI recovery; otherwise skip the failed cache sweep.
+						bool protectionError = dynamic_cast <ProtectionPasswordIncorrect *> (&e)
+							|| dynamic_cast <ProtectionPasswordKeyfilesIncorrect *> (&e);
+						// Do not add default outer keyfiles to credentials already accepted.
+						if (protectionError && !favoriteOptions.Keyfiles)
+							favoriteOptions.Keyfiles = make_shared <KeyfileList>();
+						shared_ptr <VolumeInfo> volume = protectionError
+							? MountVolumeWithProtectionRecovery (favoriteOptions, e)
+							: MountBatchVolume (favoriteOptions, false);
 
-					if (!volume)
-						break;
-					newMountedVolumes.push_back (volume);
-				}
-				catch (...)
-				{
-					CloseSecurityTokenSessionsAfterMountScope closeTokenSessionsScope (Preferences.CloseSecurityTokenSessionsAfterMount);
+						if (!volume)
+							break;
+						result.Volumes.push_back (volume);
+					}
+					catch (...)
+					{
+						CloseSecurityTokenSessionsAfterMountScope closeTokenSessionsScope (Preferences.CloseSecurityTokenSessionsAfterMount);
 
-					shared_ptr <VolumeInfo> volume = MountVolume (favoriteOptions);
+						shared_ptr <VolumeInfo> volume = MountBatchVolume (favoriteOptions);
 
-					if (!volume)
-						break;
-					newMountedVolumes.push_back (volume);
+						if (!volume)
+							break;
+						result.Volumes.push_back (volume);
+					}
 				}
 			}
+			catch (const KernelExfatDriverUnavailable &e) { result.AppendDriverError (favorite.Path, e); }
+			catch (const KernelNtfsDriverUnavailable &e) { result.AppendDriverError (favorite.Path, e); }
 			
 			if (mountPerformed)
 			{
-				if (newMountedVolumes.back()->MasterKeyVulnerable)
+				if (result.Volumes.back()->MasterKeyVulnerable)
 					ShowWarning ("ERR_XTS_MASTERKEY_VULNERABLE");
 
-				if (newMountedVolumes.back()->Protection == VolumeProtection::HiddenVolumeReadOnly)
+				if (result.Volumes.back()->Protection == VolumeProtection::HiddenVolumeReadOnly)
 					ShowInfo ("HIDVOL_PROT_WARN_AFTER_MOUNT");
 			}
 		}
 
-		if (!newMountedVolumes.empty() && GetPreferences().CloseSecurityTokenSessionsAfterMount)
+		if (result.Volumes.size() > initialMountedCount && GetPreferences().CloseSecurityTokenSessionsAfterMount)
 			Token::CloseAllSessions();
-
-		return newMountedVolumes;
 	}
 
 	shared_ptr <VolumeInfo> UserInterface::MountVolume (MountOptions &options, bool tryCachedPasswords) const
@@ -1228,6 +1272,43 @@ const FileManager fileManagers[] = {
 		return true;
 	}
 
+	void UserInterface::ReportDriverErrors (const list <wxString> &errors) const
+	{
+		if (errors.empty())
+			return;
+
+		if (Application::GetUserInterfaceType() == UserInterfaceType::Text)
+		{
+			for (list <wxString>::const_iterator it = errors.begin(); it != errors.end(); ++it)
+				ShowError (*it);
+			return;
+		}
+
+		wxString message;
+		for (list <wxString>::const_iterator it = errors.begin(); it != errors.end(); ++it)
+		{
+			if (!message.IsEmpty())
+				message += L"\n\n";
+			message += *it;
+		}
+		ShowError (message);
+	}
+
+	void UserInterface::ReportMountedVolumes (const VolumeInfoList &volumes) const
+	{
+		if (!Preferences.Verbose || volumes.empty())
+			return;
+
+		wxString message;
+		foreach_ref (const VolumeInfo &volume, volumes)
+		{
+			if (!message.IsEmpty())
+				message += L'\n';
+			message += StringFormatter (LangString["LINUX_VOL_MOUNTED"], wstring (volume.Path));
+		}
+		ShowInfo (message);
+	}
+
 	bool UserInterface::ProcessCommandLine ()
 	{
 		CommandLineInterface &cmdLine = *CmdLine;
@@ -1324,7 +1405,7 @@ const FileManager fileManagers[] = {
 				}
 
 
-				VolumeInfoList mountedVolumes;
+				AutoMountResult autoMountResult;
 				switch (cmdLine.ArgCommand)
 				{
 				case CommandId::AutoMountDevices:
@@ -1333,25 +1414,31 @@ const FileManager fileManagers[] = {
 					{
 						MountOptions autoMountOptions (cmdLine.ArgMountOptions);
 
-						if (cmdLine.ArgCommand == CommandId::AutoMountDevices || cmdLine.ArgCommand == CommandId::AutoMountDevicesFavorites)
+						try
 						{
-							MountOptions deviceMountOptions (autoMountOptions);
-							if (Preferences.NonInteractive)
-								mountedVolumes = UserInterface::MountAllDeviceHostedVolumes (deviceMountOptions);
-							else
-								mountedVolumes = MountAllDeviceHostedVolumes (deviceMountOptions);
-						}
+							if (cmdLine.ArgCommand == CommandId::AutoMountDevices || cmdLine.ArgCommand == CommandId::AutoMountDevicesFavorites)
+							{
+								MountOptions deviceMountOptions (autoMountOptions);
+								if (Preferences.NonInteractive)
+									UserInterface::MountAllDeviceHostedVolumes (deviceMountOptions, autoMountResult);
+								else
+									MountAllDeviceHostedVolumes (deviceMountOptions, autoMountResult);
+							}
 
-						if (cmdLine.ArgCommand == CommandId::AutoMountFavorites || cmdLine.ArgCommand == CommandId::AutoMountDevicesFavorites)
+							if (cmdLine.ArgCommand == CommandId::AutoMountFavorites || cmdLine.ArgCommand == CommandId::AutoMountDevicesFavorites)
+							{
+								MountOptions favoriteMountOptions (autoMountOptions);
+								MountAllFavoriteVolumes (favoriteMountOptions, autoMountResult);
+							}
+						}
+						catch (...)
 						{
-							MountOptions favoriteMountOptions (autoMountOptions);
-							foreach (shared_ptr <VolumeInfo> v, MountAllFavoriteVolumes(favoriteMountOptions))
-								mountedVolumes.push_back (v);
+							// Report completed mounts and driver errors before propagating a later failure.
+							ReportMountedVolumes (autoMountResult.Volumes);
+							ReportDriverErrors (autoMountResult.DriverErrors);
+							throw;
 						}
 					}
-					break;
-
-
 					break;
 
 				case CommandId::MountVolume:
@@ -1372,7 +1459,7 @@ const FileManager fileManagers[] = {
 						if (!cmdLine.ArgMountOptions.Path)
 							throw MissingArgument (SRC_POS);
 
-						mountedVolumes.push_back (Core->MountVolume (cmdLine.ArgMountOptions));
+						autoMountResult.Volumes.push_back (Core->MountVolume (cmdLine.ArgMountOptions));
 					}
 					else
 					{
@@ -1382,7 +1469,7 @@ const FileManager fileManagers[] = {
 							Application::SetExitCode (1);
 							throw UserAbort (SRC_POS);
 						}
-						mountedVolumes.push_back (volume);
+						autoMountResult.Volumes.push_back (volume);
 					}
 					break;
 
@@ -1390,16 +1477,18 @@ const FileManager fileManagers[] = {
 					throw ParameterIncorrect (SRC_POS);
 				}
 
-				if (Preferences.Verbose && !mountedVolumes.empty())
+				// Finish favorites and report successful mounts before failing the command.
+				ReportMountedVolumes (autoMountResult.Volumes);
+				if (!autoMountResult.DriverErrors.empty())
 				{
-					wxString message;
-					foreach_ref (const VolumeInfo &volume, mountedVolumes)
+					ReportDriverErrors (autoMountResult.DriverErrors);
+					if (Application::GetUserInterfaceType() == UserInterfaceType::Graphic
+						&& CmdLine->StartBackgroundTask
+						&& !autoMountResult.Volumes.empty())
 					{
-						if (!message.IsEmpty())
-							message += L'\n';
-						message += StringFormatter (LangString["LINUX_VOL_MOUNTED"], wstring (volume.Path));
+						return true;
 					}
-					ShowInfo (message);
+					throw UserAbort (SRC_POS);
 				}
 			}
 			return true;
@@ -1614,6 +1703,19 @@ const FileManager fileManagers[] = {
 					" selection. This can avoid suspend or hibernate hangs caused by frozen\n"
 					" user-space FUSE filesystems during kernel filesystem sync; use findmnt\n"
 					" to verify the actual mounted filesystem type.\n"
+					" Filesystem type 'kernel-exfat' mounts an exFAT volume using the\n"
+					" in-kernel exFAT driver, bypassing the mount.exfat-fuse helper.\n"
+					" This selector is mount-only; use filesystem type 'exFAT' when\n"
+					" creating a new exFAT volume. The Linux preference \"Mount exFAT\n"
+					" volumes with an in-kernel Linux driver\" is disabled by default.\n"
+					" When enabled, VeraCrypt probes the decrypted virtual device with\n"
+					" blkid -p and uses the in-kernel exFAT driver only when exFAT is\n"
+					" detected and no explicit filesystem type was supplied. The mount\n"
+					" option -m kernelexfat enables the same detected-exFAT selection for\n"
+					" the current mount; use --filesystem=kernel-exfat to force\n"
+					" kernel-driver selection. If no in-kernel exFAT driver is available,\n"
+					" mounting fails instead of falling back to exfat-fuse. If detection\n"
+					" fails, VeraCrypt uses the normal automatic filesystem selection.\n"
 #endif
 					"\n"
 					"--force\n"
@@ -1668,7 +1770,9 @@ const FileManager fileManagers[] = {
 					"   does not alter host-file timestamps, which may be mistakenly interpreted\n"
 					"   to mean that this option does not work).\n"
 #ifdef TC_LINUX
-					"  kernelntfs: Use an available in-kernel NTFS driver when NTFS is\n"
+					"  kernelntfs|kernel-ntfs: Use an available in-kernel NTFS driver when NTFS is\n"
+					"   detected and no filesystem type was supplied.\n"
+					"  kernelexfat|kernel-exfat: Use the in-kernel exFAT driver when exFAT is\n"
 					"   detected and no filesystem type was supplied.\n"
 #endif
 					" See also option --fs-options.\n"
@@ -1777,6 +1881,9 @@ const FileManager fileManagers[] = {
 #ifdef TC_LINUX
 					"Mount an NTFS volume using a Linux in-kernel NTFS driver:\n"
 					"veracrypt -t --filesystem=kernel-ntfs volume.hc /media/veracrypt1\n"
+					"\n"
+					"Mount an exFAT volume using the Linux in-kernel exFAT driver:\n"
+					"veracrypt -t --filesystem=kernel-exfat volume.hc /media/veracrypt1\n"
 					"\n"
 #endif
 					"Unmount a volume:\n"
@@ -2073,6 +2180,7 @@ const FileManager fileManagers[] = {
 		VC_CONVERT_EXCEPTION (EncryptedSystemRequired);
 		VC_CONVERT_EXCEPTION (HigherFuseVersionRequired);
 		VC_CONVERT_EXCEPTION (KernelCryptoServiceTestFailed);
+		VC_CONVERT_EXCEPTION (KernelExfatDriverUnavailable);
 		VC_CONVERT_EXCEPTION (KernelNtfsDriverUnavailable);
 		VC_CONVERT_EXCEPTION (LoopDeviceSetupFailed);
 		VC_CONVERT_EXCEPTION (MountPointRequired);

@@ -34,6 +34,21 @@
 <div class="wikidoc">
 <h1>发行说明</h1>
 
+<p><strong style="text-align:left">未发布</strong>:</p>
+<ul>
+<li><strong>Windows:</strong>
+	<ul>
+	<li>如果在 EXE 升级期间无法立即停止并替换先前的系统服务，则保留当前引导加载程序。当替换需要重启才能完成时，请重启 Windows，运行 VeraCrypt 的修复/重新安装以完成引导加载程序更新，然后再次重启 Windows。延迟更新会检查保留的 EFI 引导链，并保存恢复指引以供下一次启动 VeraCrypt 时使用。</li>
+	</ul>
+</li>
+<li><strong>Linux、macOS 和 BSD:</strong>
+	<ul>
+	<li>安全性：修复不受支持的 wolfCrypt 后端（<code>WOLFCRYPT=1</code>）中的缺陷，包括 PBKDF2 失败后以全零密钥加密的卷头（GH #1986）。VeraCrypt 官方二进制文件和标准构建不受影响。由 <a href="https://github.com/curious-rabbit" target="_blank">curious-rabbit</a> 报告。</li>
+	<li>新增一个选项（也可通过 <code>--cache-favorites</code> 使用），用于在“挂载常用卷”操作期间临时缓存密码及其 PIM 和 KDF（GH #1991）。</li>
+	</ul>
+</li>
+</ul>
+
 <p><strong style="text-align:left">1.26.31</strong> (2026年11月2日):</p>
 <ul>
 <li><strong>所有操作系统:</strong>

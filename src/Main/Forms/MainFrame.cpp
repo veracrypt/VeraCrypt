@@ -744,6 +744,7 @@ namespace VeraCrypt
 
 	void MainFrame::MountAllDevices ()
 	{
+		AutoMountResult result;
 		try
 		{
 			MountOptions mountOptions (GetPreferences().DefaultMountOptions);
@@ -759,16 +760,19 @@ namespace VeraCrypt
 			if (SlotListCtrl->GetSelectedItemCount() == 1)
 				mountOptions.SlotNumber = SelectedSlotNumber;
 
-			Gui->MountAllDeviceHostedVolumes (mountOptions);
+			Gui->MountAllDeviceHostedVolumes (mountOptions, result);
+			Gui->ReportDriverErrors (result.DriverErrors);
 		}
 		catch (exception &e)
 		{
+			Gui->ReportDriverErrors (result.DriverErrors);
 			Gui->ShowError (e);
 		}
 	}
 
 	void MainFrame::MountAllFavorites ()
 	{
+		AutoMountResult result;
 		try
 		{
 			MountOptions mountOptions (GetPreferences().DefaultMountOptions);
@@ -781,10 +785,12 @@ namespace VeraCrypt
 				mountOptions.Pim = CmdLine->ArgPim;
 			}
 			mountOptions.EMVSupportEnabled = GetPreferences().EMVSupportEnabled;
-			Gui->MountAllFavoriteVolumes (mountOptions);
+			Gui->MountAllFavoriteVolumes (mountOptions, result);
+			Gui->ReportDriverErrors (result.DriverErrors);
 		}
 		catch (exception &e)
 		{
+			Gui->ReportDriverErrors (result.DriverErrors);
 			Gui->ShowError (e);
 		}
 	}

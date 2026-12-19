@@ -69,7 +69,7 @@ namespace VeraCrypt
         virtual void ListTokenKeyfiles () const;
         virtual void ListSecurityTokenKeyfiles () const;
         virtual void ListEMVTokenKeyfiles () const;
-		virtual VolumeInfoList MountAllDeviceHostedVolumes (MountOptions &options) const;
+		virtual void MountAllDeviceHostedVolumes (MountOptions &options, AutoMountResult &result) const;
 		virtual shared_ptr <VolumeInfo> MountVolume (MountOptions &options, bool tryCachedPasswords = true) const;
 		virtual void MoveListCtrlItem (wxListCtrl *listCtrl, long itemIndex, long newItemIndex) const;
 		virtual void OnAutoDismountAllEvent ();
@@ -130,6 +130,7 @@ namespace VeraCrypt
 		Event OpenVolumeSystemRequestEvent;
 
 	protected:
+		virtual shared_ptr <VolumeInfo> MountBatchVolume (MountOptions &options, bool tryCachedPasswords = true) const;
 		virtual shared_ptr <VolumeInfo> MountVolumeWithProtectionRecovery (MountOptions &options, const PasswordException &protectionError) const;
 		virtual void OnEndSession (wxCloseEvent& event) { OnLogOff(); }
 #ifdef wxHAS_POWER_EVENTS
@@ -171,7 +172,7 @@ public:
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 4 && __GNUC_MINOR__ < 5
 		shared_ptr <VolumeInfo> MountVolumeAndHandleProtectionError (MountOptions &options, bool &protectionError) const;
 #endif
-		shared_ptr <VolumeInfo> MountVolumeInternal (MountOptions &options, bool tryCachedPasswords, bool protectionRecovery) const;
+		shared_ptr <VolumeInfo> MountVolumeInternal (MountOptions &options, bool tryCachedPasswords, bool protectionRecovery, bool propagateDriverError = false) const;
 		GraphicUserInterface (const GraphicUserInterface &);
 		GraphicUserInterface &operator= (const GraphicUserInterface &);
 	};

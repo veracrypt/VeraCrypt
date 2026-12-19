@@ -1079,7 +1079,7 @@
     <entry lang="zh-cn" key="SYS_LOADER_RESTORE_FAILED">恢复原来的系统启动管理器时失败。\n\n请使用您的 VeraCrypt 救援盘（'Repair Options' &gt; 'Restore original system loader'）或者 Windows 安装盘来清除 VeraCrypt 启动管理器。</entry>
     <entry lang="zh-cn" key="SYS_LOADER_UNAVAILABLE_FOR_RESCUE_DISK">原来的系统引导器没有保存到救援盘上（可能原因：备份文件丢失）。</entry>
     <entry lang="zh-cn" key="ERROR_MBR_PROTECTED">写入 MBR 扇区时失败。\n\n您的 BIOS 可能设置为保护了 MBR 扇区或一些还原软件也会保护 MBR。请确认没有安装保护 MBR 的还原软件和检查您的 BIOS 设置（启动计算机后按 F2，Delete，或 Esc）中的 MBR/反病毒保护。</entry>
-    <entry lang="zh-cn" key="BOOT_LOADER_FINGERPRINT_CHECK_FAILED">警告：验证VeraCrypt 启动管理器的指纹失败!\n您的磁盘可能已被攻击者篡改("Evil Maid" 攻击)。\n\n如果您使用救援盘恢复了VeraCrypt 启动管理器或者使用了一个不同版本的VeraCrypt，也可能出现此错误消息。\n\n建议您立即更新密码并还原成原来的VeraCrypt 启动管理器。推荐重新安装VeraCrypt并采取措施阻止非信任的用户访问设备。</entry>
+    <entry lang="zh-cn" key="BOOT_LOADER_FINGERPRINT_CHECK_FAILED">警告：VeraCrypt 引导加载程序的指纹验证失败！\n您的磁盘可能已被攻击者篡改（“Evil Maid”攻击）。\n\n如果您使用由其他版本的 VeraCrypt 创建的救援盘恢复了 VeraCrypt 引导加载程序，也可能出现此警告。\n\n建议您立即修改密码。此操作也会恢复正确的 VeraCrypt 引导加载程序。此外，建议您重新安装 VeraCrypt，并采取措施防止不受信任的第三方访问此计算机。</entry>
     <entry lang="zh-cn" key="BOOT_LOADER_VERSION_INCORRECT_PREFERENCES">所要求版本的 VeraCrypt 启动管理器当前没有安装。这可能导致某些设置无法保存。</entry>
     <entry lang="zh-cn" key="CUSTOM_BOOT_LOADER_MESSAGE_HELP">提示：在某些环境，您可能希望避免外人（攻击者）在您启动计算机时看到您使用 VeraCrypt 加密了系统。上面的选项允许您自定义 VeraCrypt 启动管理器屏幕以避免此类事情发生。如果您启用了第一个选项，在启动验证屏幕不会显示任何文本（即时输入错误密码也不会提示）。在输入密码的时候计算机看起来就像被冻结的一样。此外，也可以显示自定义的信息来误导攻击者。例如，例如“Missing operating system”之类的英文信息（这个信息在 Windows 启动管理器未发现启动分区的时候显示）。然而，必须要提醒的是，如果攻击者分析硬盘的内容，他仍然可以发现硬盘上存在 VeraCrypt 启动管理器。</entry>
     <entry lang="zh-cn" key="CUSTOM_BOOT_LOADER_MESSAGE_PROMPT">警告：请记住，如果您启用此选项，VeraCrypt 启动管理器不会显示任何文本（即便是输错密码也不会显示任何文本）。计算机在够输入密码的时候计算机看起来就像被冻结（没有响应）一样（光标不会移动并且在按下按键的时候也不会显示掩码）。\n\n您确认要启用此选项吗？</entry>
@@ -1251,8 +1251,8 @@
     <entry lang="zh-cn" key="CONFIRM_CASCADE_FOR_SYS_ENCRYPTION">警告：如果您使用一种级联算法加密操作系统，您可能会遇到以下问题：\n\n1）VeraCrypt 启动管理器体积偏大，因此驱动器的第一个柱面可能无法容纳 VeraCrypt 启动管理器的备份。因此，当其损坏的时候（这个可能会经常发生，例如，在某些程序的有设计缺陷的反隐私操作情况下），您将需要使用 VeraCrypt 救援盘启动和修复 VeraCrypt 启动管理器。\n\n2）在一些计算机上，导致休眠时间过长。\n\n这些潜在的问题可以通过选择一种非级联算法（例如 AES）来预防。\n\n您真的要坚持继续使用级联算法吗？</entry>
     <entry lang="zh-cn" key="NOTE_CASCADE_FOR_SYS_ENCRYPTION">如果您遇到任何前面描述的问题，请解密该分区/驱动器（如果已加密）并使用一种非级联算法加密（例如 AES）。</entry>
     <entry lang="zh-cn" key="UPDATE_TC_IN_DECOY_OS_FIRST">警告：安全考虑，在更新隐形系统中的 VeraCrypt 之前，您应当先更新迷惑系统中的 VeraCrypt。\n\n可以这样实现：启动到迷惑系统，运行 VeraCrypt 安装程序。之后启动到隐形系统和运行 VeraCrypt 安装程序。\n\n注意：迷惑系统和隐形系统共用一个启动管理器。如果您仅在隐形系统升级 VeraCrypt，迷惑系统的 VeraCrypt 驱动版本则与 VeraCrypt 启动管理器的版本不同，亦可能暗示在电脑上存在隐形系统。\n\n\n您确认要继续吗？</entry>
-    <entry lang="zh-cn" key="UPDATE_TC_IN_HIDDEN_OS_TOO">VeraCrypt 启动管理器的版本与系统中安装的 VeraCrypt 驱动和程序版本不一致。\n\n您应当运行 VeraCrypt 安装程序（版本号与 VeraCrypt 启动管理器相同）来更新操作系统中的 VeraCrypt。</entry>
-    <entry lang="zh-cn" key="BOOT_LOADER_VERSION_DIFFERENT_FROM_DRIVER_VERSION">启动该系统的 VeraCrypt 启动管理器版本号不同于安装在系统上的 VeraCrypt 设备驱动或 VeraCrypt 应用程序的版本号。请注意，早期版本可能存在一些新版已经修复的 BUG。\n\n如果您并未从救援盘启动，您应当重新安装 VeraCrypt 或者更新到最新的稳定版本（启动管理器也会随之更新）。\n\n如果您从救援盘启动，您应当更新救援盘（“系统”-&gt;“创建救援盘”）。</entry>
+    <entry lang="zh-cn" key="UPDATE_TC_IN_HIDDEN_OS_TOO">VeraCrypt 引导加载程序的版本与系统中安装的 VeraCrypt 驱动和程序版本不一致。\n\n您应当运行 VeraCrypt 安装程序（版本号与 VeraCrypt 引导加载程序相同）来更新操作系统中的 VeraCrypt。</entry>
+    <entry lang="zh-cn" key="BOOT_LOADER_VERSION_DIFFERENT_FROM_DRIVER_VERSION">启动该系统的 VeraCrypt 引导加载程序版本号不同于安装在系统上的 VeraCrypt 设备驱动或 VeraCrypt 应用程序的版本号。请注意，早期版本可能存在一些新版已经修复的 BUG。\n\n如果您并未从救援盘启动，您应当重新安装 VeraCrypt 或者更新到最新的稳定版本（引导加载程序也会随之更新）。\n\n如果您从救援盘启动，您应当更新救援盘（“系统”-&gt;“创建救援盘”）。</entry>
     <entry lang="zh-cn" key="BOOT_LOADER_UPGRADE_OK">VeraCrypt 启动管理器已经成功更新。\n\n强烈建议您重启计算机后选择“系统”-&gt;“创建救援盘”来创建一个新的 VeraCrypt 救援盘（将会包含新版的 VeraCrypt 启动管理器）。</entry>
     <entry lang="zh-cn" key="BOOT_LOADER_UPGRADE_OK_HIDDEN_OS">VeraCrypt 启动管理器已经更新。\n\n强烈建议您启动迷惑操作系统并通过选择菜单“系统” -&gt;“创建救援盘”创建一个新的 VeraCrypt救援盘（将会包含新版本的 VeraCrypt 启动管理器）。</entry>
     <entry lang="zh-cn" key="BOOT_LOADER_UPGRADE_FAILED">更新 VeraCrypt 启动管理器时失败。</entry>
@@ -1664,6 +1664,9 @@
     <entry lang="zh-cn" key="PIM_ARGON2_LARGE_WARNING">您选择的 Argon2 PIM 值大于 VeraCrypt 的默认值。\n请注意，这可能需要更多内存，并导致挂载速度显著变慢。</entry>
     <entry lang="zh-cn" key="PIM_ARGON2_SMALL_WARNING">您选择的 Argon2 PIM 值小于 VeraCrypt 的默认值。请注意，如果您的密码强度不够，这可能导致安全性降低。\n\n您确认正在使用强密码吗？</entry>
     <entry lang="zh-cn" key="PIM_ARGON2_REQUIRE_LONG_PASSWORD">密码必须包含 20 个或更多字符，才能使用指定的 Argon2 PIM。\n较短的密码只有在 Argon2 PIM 大于或等于 12 时才能使用。</entry>
+    <entry lang="en" key="LINUX_PREF_MOUNT_EXFAT_WITH_KERNEL_DRIVER">Mount exFAT volumes with an in-kernel Linux driver</entry>
+    <entry lang="en" key="LINUX_PREF_MOUNT_EXFAT_WITH_KERNEL_DRIVER_HELP">Linux only. When enabled and no explicit filesystem type was supplied, VeraCrypt probes the decrypted virtual device with blkid -p and mounts detected exFAT filesystems with the in-kernel exFAT driver, bypassing mount helpers such as exfat-fuse. If exFAT detection fails, VeraCrypt uses the normal automatic filesystem selection. If no in-kernel exFAT driver is available or loadable, mounting fails. This opt-in option avoids the performance and suspend/hibernate overhead of a user-space FUSE filesystem.</entry>
+    <entry lang="en" key="LINUX_KERNEL_EXFAT_DRIVER_UNAVAILABLE">No in-kernel exFAT driver is available or loadable. To use the system default exFAT backend, disable the exFAT kernel-driver preference or do not request kernel exFAT explicitly.</entry>
     <entry lang="zh-cn" key="LINUX_PREF_MOUNT_NTFS_WITH_KERNEL_DRIVER">使用 Linux 内核驱动程序挂载 NTFS 卷</entry>
     <entry lang="zh-cn" key="LINUX_PREF_MOUNT_NTFS_WITH_KERNEL_DRIVER_HELP">仅限 Linux。启用后，如果未提供明确的文件系统类型，VeraCrypt 会使用 blkid -p 探测已解密的虚拟设备，并使用可用的 Linux 内核 NTFS 驱动程序挂载检测到的 NTFS 文件系统，从而绕过 ntfs-3g 等挂载辅助程序。当 ntfs 明确对应现代读写驱动程序，或预计在 Linux 内核 7.1 或更高版本中可用时，VeraCrypt 使用 ntfs；否则使用 ntfs3。如果 NTFS 检测失败，VeraCrypt 将使用正常的自动文件系统选择。如果没有可用的或可加载的支持 Linux 内核 NTFS 驱动程序，则挂载失败。启用此选项可以避免因冻结的用户空间 FUSE 文件系统而导致的挂起或休眠无响应。</entry>
     <entry lang="zh-cn" key="LINUX_KERNEL_NTFS_DRIVER_UNAVAILABLE">没有可用的或可加载的支持 Linux 内核 NTFS 驱动程序。要使用系统默认的 NTFS 后端，请禁用 NTFS 内核驱动程序首选项，或者不要显式请求内核 NTFS。</entry>
@@ -1717,7 +1720,7 @@
     <entry lang="zh-cn" key="SYSENC_SETUP_CONFIG_UPDATE_FAILED">VeraCrypt 无法为已加密的系统配置 Windows 功能更新支持。\n\nVeraCrypt 会在其系统服务启动时自动重试。如果此警告再次出现，请解决前面的错误，然后运行 VeraCrypt 修复/重新安装。在此之前，请勿启动 Windows 功能更新。</entry>
     <entry lang="zh-cn" key="SYSTEM_FAVORITES_SERVICE_UPDATE_FAILED">VeraCrypt 无法更新其系统服务的可执行文件，该服务仍在使用先前的版本。\n\n请重启 Windows，然后再次运行 VeraCrypt 安装程序以修复安装。</entry>
     <entry lang="zh-cn" key="SYSENC_EFI_ASSESSMENT_UNAVAILABLE">VeraCrypt 无法完成安全启动兼容性检查。这并不表示存在不兼容。在能够检查固件策略和已安装的引导文件之前，请保持安全启动设置不变。</entry>
-    <entry lang="zh-cn" key="SYSENC_BOOT_LOADER_UPDATE_UNCONFIRMED">VeraCrypt 无法确认引导加载程序更新已完成。应用程序安装可能已成功，但引导加载程序仍需处理。\n\n请查看 Windows 应用程序事件日志以了解原因。重启 Windows，然后运行 VeraCrypt 修复/重新安装。请准备好可信的 VeraCrypt 应急盘，并在确认更新完成之前不要更改安全启动设置。</entry>
+    <entry lang="zh-cn" key="SYSENC_BOOT_LOADER_UPDATE_UNCONFIRMED">VeraCrypt 无法确认引导加载程序更新已完成。应用程序安装可能已成功，但引导加载程序仍需处理。\n\n请查看 Windows 应用程序事件日志以了解原因。重启 Windows，然后运行 VeraCrypt 修复/重新安装。请准备好可信的 VeraCrypt 救援盘，并在确认更新完成之前不要更改安全启动设置。</entry>
     <entry lang="zh-cn" key="MSI_SYSENC_BOOT_LOADER_UPDATE_UNCONFIRMED">无法确认引导加载程序更新。请重启 Windows，然后运行修复/重新安装。打开 VeraCrypt 获取恢复指导；请查看 Windows 应用程序事件日志以了解原因。</entry>
     <entry lang="zh-cn" key="SYSENC_BOOT_LOADER_UPDATE_RESTART">系统服务更新正在等待重启，因此引导加载程序更新尚未确认。请重启 Windows，然后运行 VeraCrypt 修复/重新安装。</entry>
     <entry lang="zh-cn" key="SYSENC_BOOT_LOADER_POLICY_REFUSED">VeraCrypt 拒绝更新引导加载程序，因为无法针对受支持的引导加载程序集验证固件安全启动策略。现有引导加载程序已被保留。\n\n请查看 Windows 应用程序事件日志以了解详细信息。如果 db 中缺少所需的签名 CA，请启用 Microsoft Corporation UEFI CA 2011，或同时启用 Microsoft UEFI CA 2023 和 Microsoft Option ROM UEFI CA 2023。即使某个 CA 已在 db 中启用，只要它列在 dbx 中，就仍处于已撤销状态。如果策略无法读取或格式错误，请先解决该错误。然后运行修复/重新安装。更改固件设置前，请准备好可信的应急介质。</entry>
@@ -1727,7 +1730,7 @@
     <entry lang="zh-cn" key="MSI_SYSENC_EFI_ASSESSMENT_UNAVAILABLE">无法检查安全启动兼容性。请保持安全启动设置不变。打开 VeraCrypt 获取指导；请查看 Windows 应用程序事件日志以了解详细信息。</entry>
     <entry lang="zh-cn" key="MSI_SYSENC_EFI_COMPATIBILITY_WARNING">已安装的引导链在使用安全启动前需要处理。打开 VeraCrypt 获取恢复指导；请查看 Windows 应用程序事件日志以了解详细信息。</entry>
     <entry lang="zh-cn" key="MSI_SYSENC_EFI_WINDOWS_MIGRATION_WARNING">Windows 启动管理器需要处理安全启动 CA 过渡。打开 VeraCrypt 获取指导；请查看 Windows 应用程序事件日志以了解详细信息。</entry>
-    <entry lang="zh-cn" key="MSI_SYS_LOADER_BACKUP_MIGRATION_FAILED">无法验证原始引导器备份。在解密或重新创建应急介质之前，请解决此问题或获取可信的应急盘。请勿备份当前引导区域作为替代。打开 VeraCrypt 了解详细信息。</entry>
+    <entry lang="zh-cn" key="MSI_SYS_LOADER_BACKUP_MIGRATION_FAILED">无法验证原始引导器备份。在解密或重新创建应急介质之前，请解决此问题或获取可信的救援盘。请勿备份当前引导区域作为替代。打开 VeraCrypt 了解详细信息。</entry>
     <entry lang="zh-cn" key="MSI_SYSENC_SETUP_CONFIG_UPDATE_FAILED">无法配置 Windows 功能更新支持。请勿启动 Windows 功能更新。打开 VeraCrypt 获取指导；请查看 Windows 应用程序事件日志以了解详细信息。</entry>
     <entry lang="zh-cn" key="MSI_SYSENC_SETUP_CONFIG_REMOVE_FAILED">无法移除 Windows 功能更新注册项。在清理完成之前，请勿启动 Windows 功能更新。请查看 Windows 应用程序事件日志，然后运行 VeraCrypt 修复/重新安装。</entry>
     <entry lang="zh-cn" key="MSI_SETUP_NOTIFICATIONS_FAILED">无法为下次启动 VeraCrypt 保存恢复指导。在解密、重新创建应急介质或更改安全启动设置之前，请阅读 Windows 应用程序事件日志中的 VeraCrypt 条目。</entry>
@@ -1738,11 +1741,11 @@
     <entry lang="zh-cn" key="MSI_ERR_NONSYS_INPLACE_ENC_INCOMPLETE">分区加密或解密未完成。请先完成该操作再继续。在 VeraCrypt 中，选择“加密卷”&gt;“继续被中断的过程”。</entry>
     <entry lang="zh-cn" key="MSI_ERR_SYS_HIDVOL_HEAD_REENC_MODE_WRONG">无法通过这种方式更改隐藏系统加密卷的头信息。请启动隐形操作系统，然后使用“系统”&gt;“修改密码”或“系统”&gt;“设置首密钥衍生算法”。</entry>
     <entry lang="zh-cn" key="MSI_SETUP_FAILED_BOOT_DRIVE_ENCRYPTED">此操作要求系统驱动器完全解密。在继续之前，请在 VeraCrypt 中选择“系统”&gt;“永久解密系统分区/驱动器”。</entry>
-    <entry lang="zh-cn" key="SYSENC_EFI_WINDOWS_LOADER_MIGRATION_GUIDANCE">此检查仅涵盖当前活动的 Windows 启动管理器。在撤销之前，还请验证解密回退和应急备份是否兼容。创建新的 VeraCrypt 应急盘可能会复用较早存储的启动管理器备份；仅创建该盘并不能证明该备份与撤销操作兼容。</entry>
-    <entry lang="zh-cn" key="RESCUE_DISK_EFI_BOOT_MANAGER_PCA2011">此应急盘中包含的 Windows 启动管理器备份由 Microsoft Windows Production PCA 2011 签名。您的固件已包含 Windows UEFI CA 2023。\n\n在 PCA 2011 撤销（AvailableUpdates 位 0x80，包括组合值 0x280）之后，恢复此备份可能导致 Windows 在启用安全启动时无法启动。创建新的应急盘会复用此已存储的备份；它不会更新其签名。\n\n在应用撤销之前，请准备兼容的、更新后的 Windows 恢复介质，并验证解密回退。请勿依赖此应急盘恢复兼容的 Windows 启动管理器。它对于其他 VeraCrypt 恢复任务仍然有用。</entry>
-    <entry lang="zh-cn" key="RESCUE_DISK_EFI_BOOT_MANAGER_CHECK_FAILED">VeraCrypt 无法根据固件安全启动策略检查此应急盘中的 Windows 启动管理器备份。\n\n创建或验证此盘并不能证明其存储的 Windows 启动管理器与 PCA 2011 撤销（AvailableUpdates 位 0x80，包括组合值 0x280）兼容。在应用撤销之前，请验证您的恢复备份，并准备兼容的、更新后的 Windows 恢复介质。</entry>
-    <entry lang="en" key="SETUP_RECOVERY_NOTICE_FAILED">VeraCrypt could not update the saved recovery guidance. Installation will continue. Saved notices may not reflect the result of this installation.\n\nIf the boot loader update was deferred, restart Windows, run VeraCrypt Repair/Reinstall, then restart Windows again.</entry>
-    <entry lang="en" key="BOOT_LOADER_FINGERPRINT_UPDATE_PENDING">A boot loader update is pending or unconfirmed. This can explain a fingerprint mismatch, but it does not rule out tampering. If you initiated the update, restart Windows, run VeraCrypt Repair/Reinstall, then restart Windows again. If this warning persists, follow the security guidance above.</entry>
+    <entry lang="zh-cn" key="SYSENC_EFI_WINDOWS_LOADER_MIGRATION_GUIDANCE">此检查仅涵盖当前活动的 Windows 启动管理器。在撤销之前，还请验证解密回退和应急备份是否兼容。创建新的 VeraCrypt 救援盘可能会复用较早存储的启动管理器备份；仅创建该盘并不能证明该备份与撤销操作兼容。</entry>
+    <entry lang="zh-cn" key="RESCUE_DISK_EFI_BOOT_MANAGER_PCA2011">此救援盘中包含的 Windows 启动管理器备份由 Microsoft Windows Production PCA 2011 签名。您的固件已包含 Windows UEFI CA 2023。\n\n在 PCA 2011 撤销（AvailableUpdates 位 0x80，包括组合值 0x280）之后，恢复此备份可能导致 Windows 在启用安全启动时无法启动。创建新的救援盘会复用此已存储的备份；它不会更新其签名。\n\n在应用撤销之前，请准备兼容的、更新后的 Windows 恢复介质，并验证解密回退。请勿依赖此救援盘恢复兼容的 Windows 启动管理器。它对于其他 VeraCrypt 恢复任务仍然有用。</entry>
+    <entry lang="zh-cn" key="RESCUE_DISK_EFI_BOOT_MANAGER_CHECK_FAILED">VeraCrypt 无法根据固件安全启动策略检查此救援盘中的 Windows 启动管理器备份。\n\n创建或验证此盘并不能证明其存储的 Windows 启动管理器与 PCA 2011 撤销（AvailableUpdates 位 0x80，包括组合值 0x280）兼容。在应用撤销之前，请验证您的恢复备份，并准备兼容的、更新后的 Windows 恢复介质。</entry>
+    <entry lang="zh-cn" key="SETUP_RECOVERY_NOTICE_FAILED">VeraCrypt 无法更新已保存的恢复指导。安装将继续进行。已保存的通知可能无法反映本次安装的结果。\n\n如果引导加载程序更新被推迟，请重启 Windows，运行 VeraCrypt 修复/重新安装，然后再次重启 Windows。</entry>
+    <entry lang="zh-cn" key="BOOT_LOADER_FINGERPRINT_UPDATE_PENDING">引导加载程序更新处于待处理或未确认状态。这可以解释指纹不匹配的原因，但不能排除篡改的可能。如果该更新是由您发起的，请重启 Windows，运行 VeraCrypt 修复/重新安装，然后再次重启 Windows。如果此警告仍然存在，请遵循上面的安全指导。</entry>
     <entry lang="zh-cn" key="IDT_OUTER_VOL_PASSWORD">Outer p&amp;assword:</entry>
     <entry lang="zh-cn" key="HIDVOL_PROT_PASSWORD_OR_KEYFILE_WRONG">Operation failed while hidden volume protection was enabled.\n\nUse the OUTER volume password, PIM, KDF, and keyfile(s), if any, in the main password dialog. Use the HIDDEN volume password, PIM, KDF, and keyfile(s), if any, in Mount Options &gt; Hidden Volume Protection.\n\nOne or more credentials may be incorrect, or the volume may be invalid or unsupported.</entry>
     <entry lang="zh-cn" key="HIDVOL_PROT_OUTER_CREDENTIALS_NOTE">OUTER volume (this dialog): password, PIM, KDF, and keyfile(s).\nHIDDEN volume (Mount Options): password, PIM, KDF, and keyfile(s).</entry>
