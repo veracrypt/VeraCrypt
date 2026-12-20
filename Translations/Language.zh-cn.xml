@@ -1746,6 +1746,9 @@
     <entry lang="zh-cn" key="RESCUE_DISK_EFI_BOOT_MANAGER_CHECK_FAILED">VeraCrypt 无法根据固件安全启动策略检查此救援盘中的 Windows 启动管理器备份。\n\n创建或验证此盘并不能证明其存储的 Windows 启动管理器与 PCA 2011 撤销（AvailableUpdates 位 0x80，包括组合值 0x280）兼容。在应用撤销之前，请验证您的恢复备份，并准备兼容的、更新后的 Windows 恢复介质。</entry>
     <entry lang="zh-cn" key="SETUP_RECOVERY_NOTICE_FAILED">VeraCrypt 无法更新已保存的恢复指导。安装将继续进行。已保存的通知可能无法反映本次安装的结果。\n\n如果引导加载程序更新被推迟，请重启 Windows，运行 VeraCrypt 修复/重新安装，然后再次重启 Windows。</entry>
     <entry lang="zh-cn" key="BOOT_LOADER_FINGERPRINT_UPDATE_PENDING">引导加载程序更新处于待处理或未确认状态。这可以解释指纹不匹配的原因，但不能排除篡改的可能。如果该更新是由您发起的，请重启 Windows，运行 VeraCrypt 修复/重新安装，然后再次重启 Windows。如果此警告仍然存在，请遵循上面的安全指导。</entry>
+    <entry lang="zh-cn" key="IDT_OUTER_VOL_PASSWORD">Outer p&amp;assword:</entry>
+    <entry lang="zh-cn" key="HIDVOL_PROT_PASSWORD_OR_KEYFILE_WRONG">Operation failed while hidden volume protection was enabled.\n\nUse the OUTER volume password, PIM, KDF, and keyfile(s), if any, in the main password dialog. Use the HIDDEN volume password, PIM, KDF, and keyfile(s), if any, in Mount Options &gt; Hidden Volume Protection.\n\nOne or more credentials may be incorrect, or the volume may be invalid or unsupported.</entry>
+    <entry lang="zh-cn" key="HIDVOL_PROT_OUTER_CREDENTIALS_NOTE">OUTER volume (this dialog): password, PIM, KDF, and keyfile(s).\nHIDDEN volume (Mount Options): password, PIM, KDF, and keyfile(s).</entry>
   </localization>
   <xs:schema attributeFormDefault="unqualified" elementFormDefault="qualified" xmlns:xs="http://www.w3.org/2001/XMLSchema">
     <xs:element name="VeraCrypt">
