@@ -8,4 +8,5 @@ Exec=AppRun
 Categories=System;Security;Utility;Filesystem;
 Keywords=encryption,filesystem
 Terminal=false
+StartupWMClass=veracrypt
 MimeType=application/x-veracrypt-volume;application/x-truecrypt-volume;

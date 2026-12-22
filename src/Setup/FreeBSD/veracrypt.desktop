@@ -8,4 +8,5 @@ Exec=/usr/bin/veracrypt %f
 Categories=Security;Utility;Filesystem
 Keywords=encryption,filesystem
 Terminal=false
+StartupWMClass=veracrypt
 MimeType=application/x-veracrypt-volume;application/x-truecrypt-volume;
