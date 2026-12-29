@@ -423,7 +423,7 @@ namespace VeraCrypt
 
 		wstring dwstr;
 		ser.Deserialize ("wstring", dwstr);
-		if (str != dstr)
+		if (wstr != dwstr)
 			throw TestFailed (SRC_POS);
 
 		int i = 1;
