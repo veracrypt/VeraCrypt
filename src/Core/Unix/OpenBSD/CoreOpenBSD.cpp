@@ -40,7 +40,7 @@ namespace VeraCrypt
 
 		if (readOnly)
 		{
-			throw;
+			throw NotImplemented (SRC_POS);
 		}
 
 		// find an available vnd
@@ -105,7 +105,7 @@ namespace VeraCrypt
 	// not sure what this is used for
 	HostDeviceList CoreOpenBSD::GetHostDevices (bool pathListOnly) const
 	{
-		throw;
+		throw NotImplemented (SRC_POS);
 	}
 
 	MountedFilesystemList CoreOpenBSD::GetMountedFilesystems (const DevicePath &devicePath, const DirectoryPath &mountPoint) const
