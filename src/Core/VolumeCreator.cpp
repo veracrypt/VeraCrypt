@@ -29,8 +29,14 @@
 namespace VeraCrypt
 {
 	VolumeCreator::VolumeCreator ()
-		: SizeDone (0),
+		: AbortRequested (false),
+		CreationInProgress (false),
+		DataStart (0),
+		HostSize (0),
+		VolumeSize (0),
+		SizeDone (0),
 		Stage (ProgressStage::NotStarted),
+		WriteOffset (0),
 		mProgressInfo {false, 0, 0, ProgressStage::NotStarted}
 	{
 	}
