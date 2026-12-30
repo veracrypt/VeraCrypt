@@ -238,6 +238,102 @@ static void DecrementOutstandingIoCount (EncryptedIoQueue *queue)
 }
 
 
+/*
+  Pending requests
+
+  If the reads of a volume may be performed in place, every queued write is linked to PendingWriteList until it is completed, and every
+  read, queued or performed in place, is counted in PendingReadCount while it is pending. A read may be performed in
+  place only if it overlaps none of these writes (see "In-place reads" below). The list entry is stored in
+  Tail.Overlay.DriverContext of the write IRP, which belongs to the driver owning the IRP and which the queue does not
+  use otherwise.
+*/
+
+#define PendingWriteLink(irp) ((PLIST_ENTRY) &(irp)->Tail.Overlay.DriverContext[0])
+
+C_ASSERT (sizeof (((PIRP) 0)->Tail.Overlay.DriverContext) >= sizeof (LIST_ENTRY));
+
+
+static void AddPendingRequest (EncryptedIoQueue *queue, PIRP irp)
+{
+	UCHAR function = IoGetCurrentIrpStackLocation (irp)->MajorFunction;
+	KIRQL irql;
+
+	if (!queue->InPlaceReadFileObject)
+		return;
+
+	if (function == IRP_MJ_READ)
+	{
+		InterlockedIncrement (&queue->PendingReadCount);
+	}
+	else if (function == IRP_MJ_WRITE)
+	{
+		KeAcquireSpinLock (&queue->PendingWriteLock, &irql);
+		InsertTailList (&queue->PendingWriteList, PendingWriteLink (irp));
+		++queue->PendingWriteCount;
+		KeReleaseSpinLock (&queue->PendingWriteLock, irql);
+	}
+}
+
+
+// Must be called before a queued IRP is completed
+static void RemovePendingRequest (EncryptedIoQueue *queue, PIRP irp)
+{
+	UCHAR function = IoGetCurrentIrpStackLocation (irp)->MajorFunction;
+	KIRQL irql;
+
+	if (!queue->InPlaceReadFileObject)
+		return;
+
+	if (function == IRP_MJ_READ)
+	{
+		InterlockedDecrement (&queue->PendingReadCount);
+	}
+	else if (function == IRP_MJ_WRITE)
+	{
+		KeAcquireSpinLock (&queue->PendingWriteLock, &irql);
+		RemoveEntryList (PendingWriteLink (irp));
+		--queue->PendingWriteCount;
+		KeReleaseSpinLock (&queue->PendingWriteLock, irql);
+	}
+}
+
+
+// Returns TRUE if a write that was queued before the call may overlap the range. A write being queued concurrently
+// may be missed: it is not ordered relative to the caller.
+static BOOL IsWritePending (EncryptedIoQueue *queue, uint64 offset, ULONG length)
+{
+	PLIST_ENTRY entry;
+	BOOL pending = FALSE;
+	LONG count = queue->PendingWriteCount;
+	KIRQL irql;
+
+	if (count == 0)
+		return FALSE;
+
+	// The list is examined at raised IRQL. Do not walk a long list for every read.
+	if (count > VC_INPLACE_READ_MAX_PENDING_WRITES)
+		return TRUE;
+
+	KeAcquireSpinLock (&queue->PendingWriteLock, &irql);
+
+	for (entry = queue->PendingWriteList.Flink; entry != &queue->PendingWriteList; entry = entry->Flink)
+	{
+		PIO_STACK_LOCATION writeSp = IoGetCurrentIrpStackLocation (CONTAINING_RECORD (entry, IRP, Tail.Overlay.DriverContext));
+		uint64 writeOffset = (uint64) writeSp->Parameters.Write.ByteOffset.QuadPart;
+		ULONG writeLength = writeSp->Parameters.Write.Length;
+
+		if (writeLength != 0 && RegionsOverlap (offset, offset + length - 1, writeOffset, writeOffset + writeLength - 1))
+		{
+			pending = TRUE;
+			break;
+		}
+	}
+
+	KeReleaseSpinLock (&queue->PendingWriteLock, irql);
+	return pending;
+}
+
+
 static void OnItemCompleted (EncryptedIoQueueItem *item, BOOL freeItem)
 {
 	if (item->TempUserMdl) {
@@ -254,7 +350,7 @@ static void OnItemCompleted (EncryptedIoQueueItem *item, BOOL freeItem)
 		if (item->Write)
 			item->Queue->TotalBytesWritten += item->OriginalLength;
 		else
-			item->Queue->TotalBytesRead += item->OriginalLength;
+			InterlockedExchangeAdd64 (&item->Queue->TotalBytesRead, item->OriginalLength);	// Also updated by in-place reads
 	}
 
 	if (freeItem)
@@ -268,6 +364,7 @@ static NTSTATUS CompleteOriginalIrp (EncryptedIoQueueItem *item, NTSTATUS status
 	Dump ("< %I64d [%I64d] %c status=%x info=%I64d\n", item->OriginalIrpOffset, GetElapsedTime (&item->Queue->LastPerformanceCounter), item->Write ? 'W' : 'R', status, (int64) information);
 #endif
 
+	RemovePendingRequest (item->Queue, item->OriginalIrp);
 	TCCompleteDiskIrp (item->OriginalIrp, status, information);
 
 	item->Status = status;
@@ -398,6 +495,7 @@ static VOID CompleteIrpWorkItemRoutine(PDEVICE_OBJECT DeviceObject, PVOID Contex
 	__try
 	{
 		// Complete the IRP
+		RemovePendingRequest (queue, workItem->Irp);
 		TCCompleteDiskIrp(workItem->Irp, workItem->Status, workItem->Information);
 
 		item->Status = workItem->Status;
@@ -469,6 +567,312 @@ static VOID HandleCompleteOriginalIrp(EncryptedIoQueue* queue, EncryptedIoReques
 	}
 }
 
+/*
+  In-place reads
+
+  A read of a device-hosted volume is not queued if the host device can perform it on the buffer of the caller.
+  The dispatch routine sends the original IRP to the host device. When the host device has completed it, the completion
+  thread decrypts the data in the buffer of the caller and the IRP is completed by a work item, as for queued requests.
+  Such a read needs no item, no request, no fragment buffer and no thread performing the host IO, and its data is not
+  copied. Its state is kept in the stack location of the volume device.
+
+  Lifetime: the remove lock and OutstandingIoCount are held from the dispatch routine until the IRP has been completed.
+  EncryptedIoQueueStop therefore waits for in-place reads as for queued requests. The dispatch routine holds both for
+  itself as well until it has left the host device stack, and the completion routine does not access the queue once
+  the completion thread can see the IRP.
+
+  Ordering: a read is performed in place only if it overlaps no write that is pending in the queue. Otherwise it is
+  queued behind that write. A read therefore observes every overlapping write that was queued before it. A write queued
+  after a read that is being performed in place is not held back; the two are then concurrent requests of the host
+  device, as they would be on a disk without the volume in between.
+
+  Keys: the data is decrypted under InPlaceReadKeyRundown. EncryptedIoQueueBlockInPlaceReads, which must be called
+  before the keys of the volume are erased, waits for reads being decrypted and makes all later ones fail.
+
+  Any read that does not meet the conditions checked by EncryptedIoQueueTryInPlaceRead is queued. So is a sequential
+  read of medium length issued by a caller reading one block after another, because the read-ahead of the queue serves
+  it sooner.
+*/
+
+static void OnInPlaceReadCompleted (EncryptedIoQueue *queue, PIRP irp, ULONG_PTR information)
+{
+	InterlockedExchangeAdd64 (&queue->TotalBytesRead, (LONG64) information);
+
+	DecrementOutstandingIoCount (queue);
+	IoReleaseRemoveLock (&queue->RemoveLock, irp);
+}
+
+
+// Decrypts the data of an in-place read that the host device has completed and returns the status of the read
+static NTSTATUS DecryptInPlaceRead (EncryptedIoQueue *queue, PIRP irp)
+{
+	PIO_STACK_LOCATION irpSp = IoGetCurrentIrpStackLocation (irp);
+	ULONG length = irpSp->Parameters.Read.Length;
+	NTSTATUS status = irp->IoStatus.Status;
+	UINT64_STRUCT dataUnit;
+	uint8 *data;
+
+	if (!NT_SUCCESS (status))
+	{
+		// A disk records itself in the thread of the IRP as the device to verify or to report the error for
+		// (IoSetHardErrorOrVerifyDevice). For a queued read that is the IO thread. The file system of the volume
+		// must not find the host device in the thread of its caller either.
+		if (IoIsErrorUserInduced (status) && irp->Tail.Overlay.Thread)
+			IoSetDeviceToVerify (irp->Tail.Overlay.Thread, NULL);
+
+		return status;
+	}
+
+	if (irp->IoStatus.Information != length)
+		return STATUS_END_OF_FILE;
+
+	// The buffer was mapped by EncryptedIoQueueTryInPlaceRead
+	data = (uint8 *) MmGetSystemAddressForMdlSafe (irp->MdlAddress, HighPagePriority | MdlMappingNoExecute);
+	if (!data)
+		return STATUS_INSUFFICIENT_RESOURCES;
+
+	if (!ExAcquireRundownProtection (&queue->InPlaceReadKeyRundown))
+		return STATUS_DEVICE_BUSY;
+
+	dataUnit.Value = ((uint64) irpSp->Parameters.Read.ByteOffset.QuadPart + queue->InPlaceReadDataOffset) / ENCRYPTION_DATA_UNIT_SIZE;
+
+	if (length <= VC_INPLACE_READ_MAX_UNSPLIT_LENGTH)
+		DecryptDataUnitsCurrentThreadEx (data, &dataUnit, length / ENCRYPTION_DATA_UNIT_SIZE, queue->CryptoInfo);
+	else
+		DecryptDataUnits (data, &dataUnit, length / ENCRYPTION_DATA_UNIT_SIZE, queue->CryptoInfo);
+
+	ExReleaseRundownProtection (&queue->InPlaceReadKeyRundown);
+	return STATUS_SUCCESS;
+}
+
+
+static VOID CompleteInPlaceReadWorkItemRoutine (PDEVICE_OBJECT DeviceObject, PVOID Context)
+{
+	PCOMPLETE_IRP_WORK_ITEM workItem = (PCOMPLETE_IRP_WORK_ITEM) Context;
+	EncryptedIoQueue *queue = (EncryptedIoQueue *) workItem->Item;
+	PIRP irp = workItem->Irp;
+	ULONG_PTR information = workItem->Information;
+	KIRQL oldIrql;
+	UNREFERENCED_PARAMETER (DeviceObject);
+
+	TCCompleteDiskIrp (irp, workItem->Status, information);
+	OnInPlaceReadCompleted (queue, irp, information);
+
+	// Return the work item to the free list
+	KeAcquireSpinLock (&queue->WorkItemLock, &oldIrql);
+	InsertTailList (&queue->FreeWorkItemsList, &workItem->ListEntry);
+	KeReleaseSpinLock (&queue->WorkItemLock, oldIrql);
+
+	KeReleaseSemaphore (&queue->WorkItemSemaphore, IO_DISK_INCREMENT, 1, FALSE);
+
+	// As in CompleteIrpWorkItemRoutine, the queue must not be accessed once ActiveWorkItems has reached zero
+	KeAcquireSpinLock (&queue->WorkItemLock, &oldIrql);
+	if (InterlockedDecrement (&queue->ActiveWorkItems) == 0)
+		KeSetEvent (&queue->NoActiveWorkItemsEvent, IO_DISK_INCREMENT, FALSE);
+	KeReleaseSpinLock (&queue->WorkItemLock, oldIrql);
+}
+
+
+// Completes an in-place read. As for queued requests, the IRP is completed by a work item, so that a completion
+// routine of an upper driver cannot block the completion thread.
+static VOID CompleteInPlaceRead (EncryptedIoQueue *queue, PIRP irp, NTSTATUS status)
+{
+	ULONG_PTR information = NT_SUCCESS (status) ? IoGetCurrentIrpStackLocation (irp)->Parameters.Read.Length : 0;
+	PCOMPLETE_IRP_WORK_ITEM workItem;
+	PLIST_ENTRY freeEntry;
+	KIRQL oldIrql;
+
+	InterlockedDecrement (&queue->PendingReadCount);
+
+	if (!NT_SUCCESS (KeWaitForSingleObject (&queue->WorkItemSemaphore, Executive, KernelMode, FALSE, NULL)))
+	{
+		// As in HandleCompleteOriginalIrp, completing the IRP here is better than losing it
+		TCCompleteDiskIrp (irp, status, information);
+		OnInPlaceReadCompleted (queue, irp, information);
+		return;
+	}
+
+	KeAcquireSpinLock (&queue->WorkItemLock, &oldIrql);
+	freeEntry = RemoveHeadList (&queue->FreeWorkItemsList);
+	KeReleaseSpinLock (&queue->WorkItemLock, oldIrql);
+
+	workItem = CONTAINING_RECORD (freeEntry, COMPLETE_IRP_WORK_ITEM, ListEntry);
+
+	InterlockedIncrement (&queue->ActiveWorkItems);
+	KeResetEvent (&queue->NoActiveWorkItemsEvent);
+
+	workItem->Irp = irp;
+	workItem->Status = status;
+	workItem->Information = information;
+	workItem->Item = queue;		// There is no item: CompleteInPlaceReadWorkItemRoutine expects the queue
+
+	IoQueueWorkItem (workItem->WorkItem, CompleteInPlaceReadWorkItemRoutine, DelayedWorkQueue, workItem);
+}
+
+
+// Called when the host device has completed an in-place read, at IRQL <= DISPATCH_LEVEL in an arbitrary thread
+static NTSTATUS InPlaceReadCompletionRoutine (PDEVICE_OBJECT deviceObject, PIRP irp, PVOID context)
+{
+	EncryptedIoQueue *queue = (EncryptedIoQueue *) context;
+	KIRQL irql;
+	UNREFERENCED_PARAMETER (deviceObject);
+
+	// Once the completion thread has removed the IRP from the list, the IRP may be completed and the volume
+	// dismounted. The event is therefore set while the lock is held: the completion thread cannot remove the IRP
+	// before the lock is released, and the queue is not accessed after that.
+	KeAcquireSpinLock (&queue->InPlaceReadQueueLock, &irql);
+	InsertTailList (&queue->InPlaceReadQueue, &irp->Tail.Overlay.ListEntry);
+	KeSetEvent (&queue->CompletionThreadQueueNotEmptyEvent, IO_DISK_INCREMENT, FALSE);
+	KeReleaseSpinLock (&queue->InPlaceReadQueueLock, irql);
+
+	return STATUS_MORE_PROCESSING_REQUIRED;
+}
+
+
+// Called by the completion thread. The thread returns to its queued requests after a number of reads, so that they
+// are not held up while the host device completes in-place reads as fast as they are decrypted.
+static VOID ProcessCompletedInPlaceReads (EncryptedIoQueue *queue)
+{
+	PLIST_ENTRY listEntry;
+	ULONG count = 0;
+
+	while ((listEntry = ExInterlockedRemoveHeadList (&queue->InPlaceReadQueue, &queue->InPlaceReadQueueLock)))
+	{
+		PIRP irp = CONTAINING_RECORD (listEntry, IRP, Tail.Overlay.ListEntry);
+
+		CompleteInPlaceRead (queue, irp, DecryptInPlaceRead (queue, irp));
+
+		if (++count == VC_INPLACE_READ_MAX_BATCH)
+		{
+			KeSetEvent (&queue->CompletionThreadQueueNotEmptyEvent, IO_DISK_INCREMENT, FALSE);
+			break;
+		}
+	}
+}
+
+
+// Sends a read to the host device if it can be performed in place. Returns TRUE if the IRP was sent: it is then
+// pending and the caller must return STATUS_PENDING without accessing it. Returns FALSE if the read must be queued;
+// the stack location of the volume device has not been changed in that case.
+BOOL EncryptedIoQueueTryInPlaceRead (EncryptedIoQueue *queue, PIRP irp)
+{
+	PIO_STACK_LOCATION irpSp = IoGetCurrentIrpStackLocation (irp);
+	PIO_STACK_LOCATION nextIrpSp;
+	PDEVICE_OBJECT hostDevice;
+	ULONG length = irpSp->Parameters.Read.Length;
+	LONGLONG offset = irpSp->Parameters.Read.ByteOffset.QuadPart;
+	ULONGLONG endOffset;
+	ULONGLONG hostOffset;
+	LONG idle, wasIdle;
+
+	if (!queue->InPlaceReadFileObject)
+		return FALSE;
+
+	// The queue reports invalid requests and handles reads that the host device cannot perform on the buffer of
+	// the caller. The host device is called in the context of the caller. The sector size of the host device is
+	// a multiple of ENCRYPTION_DATA_UNIT_SIZE. The offset within the volume is checked as the queue checks it,
+	// whatever the offset of the data area is.
+	if (KeGetCurrentIrql() > APC_LEVEL
+		|| IoGetRemainingStackSize() < VC_INPLACE_READ_MIN_STACK_SIZE
+		|| irpSp->MinorFunction != IRP_MN_NORMAL
+		|| !irp->MdlAddress
+		|| irp->MdlAddress->Next
+		|| MmGetMdlByteCount (irp->MdlAddress) < length
+		|| length == 0
+		|| S_OK != ULongLongAdd ((ULONGLONG) offset, length, &endOffset)
+		|| endOffset > (ULONGLONG) queue->VirtualDeviceLength
+		|| S_OK != ULongLongAdd ((ULONGLONG) offset, queue->InPlaceReadDataOffset, &hostOffset)
+		|| (length & (queue->InPlaceReadSectorSize - 1)) != 0
+		|| (hostOffset & (queue->InPlaceReadSectorSize - 1)) != 0
+		|| (offset & (ENCRYPTION_DATA_UNIT_SIZE - 1)) != 0)
+	{
+		return FALSE;
+	}
+
+	// The read-ahead of the queue is kept for the reads that benefit from it. The queue reads ahead only while no
+	// other request is waiting, so these are the reads of a caller that reads one block after another: neither
+	// this read nor the one before it found another read pending. Paging reads are excluded: the cache manager
+	// reads ahead itself.
+	idle = (queue->PendingReadCount == 0);
+	wasIdle = InterlockedExchange (&queue->InPlaceReadWasIdle, idle);
+
+	if (InterlockedExchange64 (&queue->InPlaceReadNextOffset, (LONGLONG) endOffset) == offset
+		&& idle
+		&& wasIdle
+		&& !(irp->Flags & IRP_PAGING_IO)
+		&& length >= VC_INPLACE_READ_SEQUENTIAL_MIN_LENGTH
+		&& length <= VC_INPLACE_READ_SEQUENTIAL_MAX_LENGTH)
+	{
+		return FALSE;
+	}
+
+	// This routine holds OutstandingIoCount and the remove lock until it returns: the IRP may be completed, and the
+	// volume dismounted, while this thread is still in the host device stack. The queue is not stopped, and the
+	// host device not closed, while OutstandingIoCount is held. The host device is not accessed before that.
+	InterlockedIncrement (&queue->OutstandingIoCount);
+
+	if (queue->StartPending || queue->StopPending || queue->SuspendPending || queue->Suspended || queue->ThreadBlockReadWrite
+		|| !NT_SUCCESS (IoAcquireRemoveLock (&queue->RemoveLock, queue)))
+	{
+		DecrementOutstandingIoCount (queue);
+		return FALSE;
+	}
+
+	// As the IO manager does for the reads of the queue, the read is sent to the device that is on top of the
+	// host device stack now. The IRP must have a stack location for each device of that stack and the host device
+	// must accept the MDL of the caller. The completion thread must find the buffer mapped.
+	hostDevice = IoGetRelatedDeviceObject (queue->InPlaceReadFileObject);
+
+	if (irp->CurrentLocation <= hostDevice->StackSize
+		|| !(hostDevice->Flags & DO_DIRECT_IO)
+		|| (((ULONG_PTR) MmGetMdlVirtualAddress (irp->MdlAddress)) & hostDevice->AlignmentRequirement) != 0
+		|| IsWritePending (queue, (uint64) offset, length)
+		|| !MmGetSystemAddressForMdlSafe (irp->MdlAddress, HighPagePriority | MdlMappingNoExecute)
+		|| !NT_SUCCESS (IoAcquireRemoveLock (&queue->RemoveLock, irp)))
+	{
+		DecrementOutstandingIoCount (queue);
+		IoReleaseRemoveLock (&queue->RemoveLock, queue);
+		return FALSE;
+	}
+
+	IoCopyCurrentIrpStackLocationToNext (irp);
+	nextIrpSp = IoGetNextIrpStackLocation (irp);
+	nextIrpSp->Flags = 0;
+	nextIrpSp->FileObject = queue->InPlaceReadFileObject;
+	nextIrpSp->Parameters.Read.Key = 0;
+	nextIrpSp->Parameters.Read.ByteOffset.QuadPart = (LONGLONG) hostOffset;
+
+	// The driver can be unloaded once its volumes are dismounted, which the completion of the IRP allows before
+	// the completion routine has returned
+	if (!NT_SUCCESS (IoSetCompletionRoutineEx (queue->DeviceObject, irp, InPlaceReadCompletionRoutine, queue, TRUE, TRUE, TRUE)))
+	{
+		IoReleaseRemoveLock (&queue->RemoveLock, irp);
+		DecrementOutstandingIoCount (queue);
+		IoReleaseRemoveLock (&queue->RemoveLock, queue);
+		return FALSE;
+	}
+
+	// Held, like the remove lock acquired for the IRP, until the IRP has been completed
+	InterlockedIncrement (&queue->OutstandingIoCount);
+	InterlockedIncrement (&queue->PendingReadCount);
+
+	IoMarkIrpPending (irp);
+	IoCallDriver (hostDevice, irp);
+
+	DecrementOutstandingIoCount (queue);
+	IoReleaseRemoveLock (&queue->RemoveLock, queue);
+	return TRUE;
+}
+
+
+// Must be called before the keys of the volume are erased, with ThreadBlockReadWrite set. Waits for in-place reads
+// being decrypted. Reads that the host device completes later fail.
+void EncryptedIoQueueBlockInPlaceReads (EncryptedIoQueue *queue)
+{
+	ExWaitForRundownProtectionRelease (&queue->InPlaceReadKeyRundown);
+}
+
+
 static VOID CompletionThreadProc(PVOID threadArg)
 {
 	EncryptedIoQueue* queue = (EncryptedIoQueue*)threadArg;
@@ -515,7 +919,12 @@ static VOID CompletionThreadProc(PVOID threadArg)
 			}
 
 			ReleasePoolBuffer(queue, request);
+
+			// In-place reads are not held up by a queue that does not run empty
+			ProcessCompletedInPlaceReads (queue);
 		}
+
+		ProcessCompletedInPlaceReads (queue);
 	}
 
 	PsTerminateSystemThread(STATUS_SUCCESS);
@@ -790,6 +1199,7 @@ static VOID MainThreadProc (PVOID threadArg)
 			item = GetPoolBuffer (queue, sizeof (EncryptedIoQueueItem));
 			if (!item)
 			{
+				RemovePendingRequest (queue, irp);
 				TCCompleteDiskIrp (irp, STATUS_INSUFFICIENT_RESOURCES, 0);
 				DecrementOutstandingIoCount (queue);
 				IoReleaseRemoveLock (&queue->RemoveLock, irp);
@@ -1157,6 +1567,7 @@ NTSTATUS EncryptedIoQueueAddIrp (EncryptedIoQueue *queue, PIRP irp)
 #endif
 
 	IoMarkIrpPending (irp);
+	AddPendingRequest (queue, irp);
 
 	ExInterlockedInsertTailList (&queue->MainThreadQueue, &irp->Tail.Overlay.ListEntry, &queue->MainThreadQueueLock);
 	KeSetEvent (&queue->MainThreadQueueNotEmptyEvent, IO_DISK_INCREMENT, FALSE);
@@ -1269,6 +1680,17 @@ NTSTATUS EncryptedIoQueueStart (EncryptedIoQueue *queue)
 	KeInitializeEvent (&queue->NoOutstandingIoEvent, SynchronizationEvent, FALSE);
 	KeInitializeEvent (&queue->PoolBufferFreeEvent, SynchronizationEvent, FALSE);
 	KeInitializeEvent (&queue->QueueResumedEvent, SynchronizationEvent, FALSE);
+
+	queue->InPlaceReadNextOffset = -1;
+	queue->InPlaceReadWasIdle = FALSE;
+	InitializeListHead (&queue->InPlaceReadQueue);
+	KeInitializeSpinLock (&queue->InPlaceReadQueueLock);
+	ExInitializeRundownProtection (&queue->InPlaceReadKeyRundown);
+
+	InitializeListHead (&queue->PendingWriteList);
+	KeInitializeSpinLock (&queue->PendingWriteLock);
+	queue->PendingWriteCount = 0;
+	queue->PendingReadCount = 0;
 
 retry_fragmentAllocate:
 	queue->FragmentBufferA = TCalloc (fragmentSize);
