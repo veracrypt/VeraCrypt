@@ -28,6 +28,24 @@
 
 #define VC_MAX_WORK_ITEMS 1024 
 
+// A read is queued without examining the pending writes if more than this number of writes is pending
+#define VC_INPLACE_READ_MAX_PENDING_WRITES 32
+
+// A read is queued if the calling thread has less than this amount of kernel stack left for the host device stack
+#define VC_INPLACE_READ_MIN_STACK_SIZE (8 * 1024)
+
+// A sequential read of a length in this range is queued if it is issued by a caller reading one block after another:
+// the queue then reads ahead and serves such a read sooner than the host device does
+#define VC_INPLACE_READ_SEQUENTIAL_MIN_LENGTH (32 * 1024)
+#define VC_INPLACE_READ_SEQUENTIAL_MAX_LENGTH (128 * 1024)
+
+// An in-place read up to this length is decrypted by the completion thread itself. Passing so little data to the
+// encryption thread pool takes longer than decrypting it.
+#define VC_INPLACE_READ_MAX_UNSPLIT_LENGTH (16 * 1024)
+
+// The completion thread completes this number of in-place reads before it serves the queued requests again
+#define VC_INPLACE_READ_MAX_BATCH 16
+
 typedef struct EncryptedIoQueueBufferStruct
 {
 	struct EncryptedIoQueueBufferStruct *NextBuffer;
@@ -62,6 +80,22 @@ typedef struct
 	BOOL bSupportPartialEncryption;
 	int64 VirtualDeviceLength;
 	SECURITY_CLIENT_CONTEXT *SecurityClientContext;
+
+	// In-place reads of a device-hosted volume
+	PFILE_OBJECT InPlaceReadFileObject;		// File object of the host device. NULL if in-place reads are disabled.
+	uint64 InPlaceReadDataOffset;			// Offset of the data area on the host device
+	ULONG InPlaceReadSectorSize;
+	volatile LONGLONG InPlaceReadNextOffset;	// End of the last read. Used to detect sequential reads.
+	volatile LONG InPlaceReadWasIdle;		// No other read was pending when the last read was dispatched
+	LIST_ENTRY InPlaceReadQueue;			// Reads whose host IO has completed
+	KSPIN_LOCK InPlaceReadQueueLock;
+	EX_RUNDOWN_REF InPlaceReadKeyRundown;	// Held while an in-place read is decrypted
+
+	// Requests that have been dispatched and not yet completed
+	LIST_ENTRY PendingWriteList;
+	KSPIN_LOCK PendingWriteLock;
+	volatile LONG PendingWriteCount;
+	volatile LONG PendingReadCount;
 
 	// Filter device
 	BOOL IsFilterDevice;
@@ -184,6 +218,8 @@ typedef struct
 
 
 NTSTATUS EncryptedIoQueueAddIrp (EncryptedIoQueue *queue, PIRP irp);
+BOOL EncryptedIoQueueTryInPlaceRead (EncryptedIoQueue *queue, PIRP irp);
+void EncryptedIoQueueBlockInPlaceReads (EncryptedIoQueue *queue);
 BOOL EncryptedIoQueueIsRunning (EncryptedIoQueue *queue);
 BOOL EncryptedIoQueueIsSuspended (EncryptedIoQueue *queue);
 NTSTATUS EncryptedIoQueueResumeFromHold (EncryptedIoQueue *queue);

@@ -858,6 +858,7 @@ static void InvalidateVolumeKeys (EXTENSION *Extension)
 	Dump ("Invalidating volume encryption keys\n");
 	
 	Extension->Queue.ThreadBlockReadWrite = TRUE;
+	EncryptedIoQueueBlockInPlaceReads (&Extension->Queue);
 
 	crypto_eraseKeys ((PCRYPTO_INFO) Extension->Queue.CryptoInfo);
 	crypto_eraseKeys ((PCRYPTO_INFO) Extension->cryptoInfo);
