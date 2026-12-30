@@ -719,8 +719,12 @@ NTSTATUS TCDispatchQueueIRP (PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		{
 		case IRP_MJ_READ:
 		case IRP_MJ_WRITE:
-			if (irpSp->MajorFunction == IRP_MJ_READ && EncryptedIoQueueTryInPlaceRead (&Extension->Queue, Irp))
+			if (irpSp->MajorFunction == IRP_MJ_READ
+				? EncryptedIoQueueTryInPlaceRead (&Extension->Queue, Irp)
+				: EncryptedIoQueueTryDirectWrite (&Extension->Queue, Irp))
+			{
 				return STATUS_PENDING;
+			}
 
 			ntStatus = EncryptedIoQueueAddIrp (&Extension->Queue, Irp);
 
@@ -3478,6 +3482,7 @@ VOID VolumeThreadProc (PVOID Context)
 	// The volume device is not yet accessible to other drivers, so its stack size can still be raised: every IRP
 	// sent to the volume then has a stack location for each device of the host device stack.
 	Extension->Queue.InPlaceReadFileObject = NULL;
+	Extension->Queue.DirectWritesAllowed = FALSE;
 
 	if (Extension->bRawDevice
 		&& !Extension->Queue.bSupportPartialEncryption
@@ -3496,6 +3501,14 @@ VOID VolumeThreadProc (PVOID Context)
 			? Extension->cryptoInfo->hiddenVolumeOffset
 			: Extension->cryptoInfo->volDataAreaOffset;
 		Extension->Queue.InPlaceReadFileObject = Extension->pfoDeviceFile;
+
+		// The writes of an outer volume whose hidden volume is protected keep using the queue only: the main
+		// thread decides for one write after the other whether it is denied and whether all later ones are.
+		// So do all writes if the keys are encrypted in RAM: encrypting the data would need a copy of the keys
+		// on the stack of the caller.
+		Extension->Queue.DirectWritesAllowed = !Extension->bReadOnly
+			&& !Extension->cryptoInfo->bProtectHiddenVolume
+			&& !IsRamEncryptionEnabled();
 	}
 
 	pThreadBlock->ntCreateStatus = EncryptedIoQueueStart (&Extension->Queue);

@@ -43,8 +43,19 @@
 // encryption thread pool takes longer than decrypting it.
 #define VC_INPLACE_READ_MAX_UNSPLIT_LENGTH (16 * 1024)
 
-// The completion thread completes this number of in-place reads before it serves the queued requests again
+// The completion thread completes this number of in-place reads and direct writes before it serves the queued
+// requests again
 #define VC_INPLACE_READ_MAX_BATCH 16
+
+// A longer write is queued: the queue encrypts it with the encryption thread pool while the host device writes
+#define VC_DIRECT_WRITE_MAX_LENGTH (64 * 1024)
+
+// A write is queued while this number of direct writes has not been completed by the host device. It bounds the
+// memory of their buffers and the list that is examined for every request.
+#define VC_DIRECT_WRITE_MAX_IN_FLIGHT 32
+
+// A write is queued without examining the queued requests if more than this number of reads or of writes is queued
+#define VC_DIRECT_WRITE_MAX_QUEUED_REQUESTS 32
 
 typedef struct EncryptedIoQueueBufferStruct
 {
@@ -92,10 +103,19 @@ typedef struct
 	EX_RUNDOWN_REF InPlaceReadKeyRundown;	// Held while an in-place read is decrypted
 
 	// Requests that have been dispatched and not yet completed
-	LIST_ENTRY PendingWriteList;
-	KSPIN_LOCK PendingWriteLock;
+	LIST_ENTRY PendingWriteList;			// Queued writes
+	KSPIN_LOCK PendingWriteLock;			// Protects the lists and counts below and the read-ahead range
 	volatile LONG PendingWriteCount;
-	volatile LONG PendingReadCount;
+	volatile LONG PendingReadCount;			// Reads, queued or performed in place
+
+	// Direct writes of a device-hosted volume
+	BOOL DirectWritesAllowed;				// Set when the volume is mounted
+	LIST_ENTRY DirectWriteList;				// Writes that the host device has not yet completed
+	volatile LONG DirectWriteCount;
+	KEVENT DirectWriteCompletedEvent;		// Set whenever a write is removed from DirectWriteList
+	LIST_ENTRY PendingQueuedReadList;		// Queued reads
+	volatile LONG PendingQueuedReadCount;
+	volatile LONG PendingFlushCount;		// Queued flushes
 
 	// Filter device
 	BOOL IsFilterDevice;
@@ -219,6 +239,7 @@ typedef struct
 
 NTSTATUS EncryptedIoQueueAddIrp (EncryptedIoQueue *queue, PIRP irp);
 BOOL EncryptedIoQueueTryInPlaceRead (EncryptedIoQueue *queue, PIRP irp);
+BOOL EncryptedIoQueueTryDirectWrite (EncryptedIoQueue *queue, PIRP irp);
 void EncryptedIoQueueBlockInPlaceReads (EncryptedIoQueue *queue);
 BOOL EncryptedIoQueueIsRunning (EncryptedIoQueue *queue);
 BOOL EncryptedIoQueueIsSuspended (EncryptedIoQueue *queue);
