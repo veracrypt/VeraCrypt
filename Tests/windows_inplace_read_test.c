@@ -10,6 +10,10 @@
 #include <string.h>
 #include <unistd.h>
 
+#ifndef TEST_TIMEOUT
+#define TEST_TIMEOUT 300
+#endif
+
 #define CHECK(condition) do { if (!(condition)) { fprintf (stderr, "%s:%d: %s\n", __func__, __LINE__, #condition); _exit (1); } } while (0)
 
 // Kernel types and primitives
@@ -35,7 +39,7 @@ typedef struct { _Atomic int Count; } IO_REMOVE_LOCK;
 typedef struct { pthread_mutex_t Lock; pthread_cond_t Changed; int Count; BOOL RunDown; } EX_RUNDOWN_REF;
 typedef struct { CCHAR StackSize; ULONG AlignmentRequirement; ULONG Flags; } DEVICE_OBJECT, *PDEVICE_OBJECT;
 typedef struct { PDEVICE_OBJECT DeviceToVerify; } ETHREAD, *PETHREAD;
-typedef struct MDL { struct MDL *Next; void *StartVa; ULONG ByteCount; BOOL Mapped; } MDL, *PMDL;
+typedef struct MDL { struct MDL *Next; void *StartVa; ULONG ByteCount; BOOL Mapped; BOOL Allocated; BOOL ReadOnly; } MDL, *PMDL;
 
 struct IRP;
 typedef NTSTATUS (*PIO_COMPLETION_ROUTINE) (PDEVICE_OBJECT deviceObject, struct IRP *irp, PVOID context);
@@ -61,6 +65,8 @@ typedef struct IRP
 	ULONG Flags;
 	IO_STATUS_BLOCK IoStatus;
 	CCHAR CurrentLocation;
+	CCHAR RequestorMode;
+	BOOL Allocated;					// Allocated by the driver for a direct write
 	struct { struct { PVOID DriverContext[4]; PETHREAD Thread; LIST_ENTRY ListEntry; } Overlay; } Tail;
 	IO_STACK_LOCATION Stack[IRP_STACK_LOCATIONS];
 } IRP, *PIRP;
@@ -88,6 +94,11 @@ typedef struct IRP
 #define IRP_MJ_WRITE 4
 #define IRP_MJ_FLUSH_BUFFERS 9
 #define IRP_PAGING_IO 2
+#define IRP_NOCACHE 1
+#define SL_WRITE_THROUGH 4
+#define PAGE_SIZE 4096
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define FIELD_OFFSET(type, field) offsetof (type, field)
 #define IRP_MN_NORMAL 0
 #define IRP_MN_MDL 2
 #define InterlockedExchange64(target, value) atomic_exchange (target, value)
@@ -96,6 +107,7 @@ typedef struct IRP
 #define DISPATCH_LEVEL 2
 #define HighPagePriority 32
 #define MdlMappingNoExecute 0x40000000
+#define MdlMappingNoWrite 0x80000000
 #define IO_DISK_INCREMENT 0
 #define Executive 0
 #define KernelMode 0
@@ -113,7 +125,6 @@ typedef struct IRP
 #define MmGetMdlByteCount(mdl) ((mdl)->ByteCount)
 #define MmGetMdlVirtualAddress(mdl) ((mdl)->StartVa)
 #define MmUnlockPages(mdl) CHECK (!"temporary MDL")
-#define IoFreeMdl(mdl) CHECK (!"temporary MDL")
 
 static _Thread_local KIRQL CurrentIrql;
 static _Thread_local BOOL IsWorkItemThread;
@@ -121,10 +132,66 @@ static _Thread_local BOOL InHostCompletion;		// The thread is in the completion 
 static _Thread_local KSPIN_LOCK *HeldSpinLock;
 static ULONG_PTR RemainingStackSize;
 static _Atomic BOOL FailMapping, FailRemoveLock, FailCompletionRoutine, FailWorkItemWait;
+static _Atomic BOOL FailAllocation, MisalignAllocation, FailMdl, FailIrp;
+static _Atomic BOOL *SetDuringMapping;				// Set when the buffer of the caller is mapped
+static _Atomic int Allocations, AllocatedMdls, AllocatedIrps;
 static _Atomic int RemoveLockLimit = INT_MAX;		// The remove lock cannot be acquired more often than this
 
 #define KeGetCurrentIrql() CurrentIrql
 #define IoGetRemainingStackSize() RemainingStackSize
+#define TCalloc(size) TestAlloc (size)
+#define TCfree(memory) TestFree (memory)
+
+// A buffer of at least a page begins at a page boundary, as in the nonpaged pool
+static void *TestAlloc (size_t size)
+{
+	uint8 *memory;
+
+	CHECK (CurrentIrql <= DISPATCH_LEVEL && size >= PAGE_SIZE);
+	if (FailAllocation)
+		return NULL;
+
+	CHECK (posix_memalign ((void **) &memory, PAGE_SIZE, size + PAGE_SIZE) == 0);
+	++Allocations;
+	return memory + (MisalignAllocation ? ENCRYPTION_DATA_UNIT_SIZE : 0);
+}
+
+static void TestFree (void *memory)
+{
+	CHECK (memory != NULL && CurrentIrql <= DISPATCH_LEVEL);
+	free ((void *) ((uintptr_t) memory & ~(uintptr_t) (PAGE_SIZE - 1)));
+	--Allocations;
+}
+
+static PMDL IoAllocateMdl (void *address, ULONG length, BOOL secondary, BOOL chargeQuota, struct IRP *irp)
+{
+	PMDL mdl;
+
+	CHECK (!secondary && !chargeQuota && !irp && CurrentIrql <= DISPATCH_LEVEL);
+	if (FailMdl)
+		return NULL;
+
+	CHECK ((mdl = calloc (1, sizeof (*mdl))) != NULL);
+	mdl->StartVa = address;
+	mdl->ByteCount = length;
+	mdl->Allocated = TRUE;
+	++AllocatedMdls;
+	return mdl;
+}
+
+static void MmBuildMdlForNonPagedPool (PMDL mdl)
+{
+	CHECK (mdl->Allocated);
+	mdl->Mapped = TRUE;
+}
+
+// The queue has no temporary MDL in this harness
+static void IoFreeMdl (PMDL mdl)
+{
+	CHECK (mdl && mdl->Allocated && CurrentIrql <= DISPATCH_LEVEL);
+	free (mdl);
+	--AllocatedMdls;
+}
 
 static HRESULT ULongLongAdd (ULONGLONG a, ULONGLONG b, ULONGLONG *result)
 {
@@ -273,9 +340,14 @@ static void IoReleaseRemoveLock (IO_REMOVE_LOCK *lock, PVOID tag)
 	CHECK (--lock->Count >= 0);
 }
 
+static BOOL IsListEmpty (PLIST_ENTRY head) { return head->Flink == head; }
+
 static void *MmGetSystemAddressForMdlSafe (PMDL mdl, ULONG priority)
 {
-	CHECK (priority == (HighPagePriority | MdlMappingNoExecute));
+	// The data of a write is only read
+	CHECK (priority == (HighPagePriority | MdlMappingNoExecute | (mdl->ReadOnly ? MdlMappingNoWrite : 0)));
+	if (SetDuringMapping)
+		*SetDuringMapping = TRUE;
 	if (FailMapping)
 		return NULL;
 	CHECK (CurrentIrql <= APC_LEVEL || mdl->Mapped);
@@ -322,6 +394,30 @@ static NTSTATUS IoSetCompletionRoutineEx (PDEVICE_OBJECT device, PIRP irp, PIO_C
 	return STATUS_SUCCESS;
 }
 
+// The stack locations of an IRP allocated for a device are those below the location of the caller
+static PIRP IoAllocateIrp (CCHAR stackSize, BOOL chargeQuota)
+{
+	PIRP irp;
+
+	CHECK (!chargeQuota && stackSize >= 1 && stackSize < IRP_STACK_LOCATIONS && CurrentIrql <= DISPATCH_LEVEL);
+	if (FailIrp)
+		return NULL;
+
+	CHECK ((irp = calloc (1, sizeof (*irp))) != NULL);
+	irp->CurrentLocation = (CCHAR) (stackSize + 1);
+	irp->RequestorMode = 1;		// The driver must set the mode
+	irp->Allocated = TRUE;
+	++AllocatedIrps;
+	return irp;
+}
+
+static void IoFreeIrp (PIRP irp)
+{
+	CHECK (irp && irp->Allocated && CurrentIrql <= DISPATCH_LEVEL);
+	free (irp);
+	--AllocatedIrps;
+}
+
 static void IoSetDeviceToVerify (PETHREAD thread, PDEVICE_OBJECT device)
 {
 	thread->DeviceToVerify = device;
@@ -339,6 +435,7 @@ static PDEVICE_OBJECT IoGetRelatedDeviceObject (PFILE_OBJECT fileObject);
 static void IoQueueWorkItem (PIO_WORKITEM workItem, PIO_WORKITEM_ROUTINE routine, int queueType, PVOID context);
 static void DecryptDataUnits (uint8 *data, UINT64_STRUCT *unit, uint32 unitCount, CRYPTO_INFO *cryptoInfo);
 static void DecryptDataUnitsCurrentThreadEx (uint8 *data, UINT64_STRUCT *unit, uint32 unitCount, CRYPTO_INFO *cryptoInfo);
+static void EncryptDataUnitsCurrentThreadEx (uint8 *data, UINT64_STRUCT *unit, uint32 unitCount, CRYPTO_INFO *cryptoInfo);
 static void ReleasePoolBuffer (void *queue, void *buffer);
 
 #include "inplace_read_types.inc"
@@ -375,12 +472,13 @@ static pthread_mutex_t DiskLock = PTHREAD_MUTEX_INITIALIZER;
 
 static pthread_mutex_t TestLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t TestChanged = PTHREAD_COND_INITIALIZER;
-static BOOL HoldHost, HoldDecryption, HoldWorkItems, HoldLegacy;
+static BOOL HoldHost, HoldDecryption, HoldEncryption, HoldWorkItems, HoldLegacy;
+static int HostPermits;					// Number of requests the host device completes although it is held
 static _Atomic BOOL RandomDelays, KeysErased;
 static BOOL HostCompletesInCall, HostFails, HostTransfersLess;
 static NTSTATUS HostFailure = STATUS_UNSUCCESSFUL;
 static ETHREAD CallerThread;
-static int HostCalls, HostWaiting, Decrypting, Decryptions, PoolDecryptions, LegacyCompleted, MaxBatch;
+static int HostCalls, HostWrites, HostWaiting, Decrypting, Decryptions, PoolDecryptions, Encrypting, Encryptions, LegacyCompleted, MaxBatch;
 static _Atomic int Completed;
 static _Atomic BOOL ThreadsExit;
 
@@ -389,7 +487,10 @@ typedef struct TestIrp
 	IRP Irp;
 	MDL Mdl;
 	uint8 *Buffer;
+	uint8 *Plain;					// Copy of the data of a write
 	BOOL Write;
+	BOOL Flush;
+	PIRP HostIrp;					// IRP that the driver sent to the host device for a direct write
 	uint32 Unit, Units;
 	uint32 MinVersion[MAX_UNITS];	// Versions the units had when the read was dispatched
 	BOOL CheckVersions;
@@ -468,6 +569,22 @@ static void DecryptDataUnitsCurrentThreadEx (uint8 *data, UINT64_STRUCT *unit, u
 	Count (&Decryptions, 1);
 }
 
+static void EncryptDataUnitsCurrentThreadEx (uint8 *data, UINT64_STRUCT *unit, uint32 unitCount, CRYPTO_INFO *cryptoInfo)
+{
+	CHECK (cryptoInfo == &CryptoInfo);
+	CHECK (CurrentIrql <= APC_LEVEL);
+	Count (&Encrypting, 1);
+	WaitWhile (&HoldEncryption);
+
+	pthread_mutex_lock (&Queue.InPlaceReadKeyRundown.Lock);
+	CHECK (Queue.InPlaceReadKeyRundown.Count > 0);
+	pthread_mutex_unlock (&Queue.InPlaceReadKeyRundown.Lock);
+
+	Crypt (data, unit->Value, unitCount);
+	CHECK (!KeysErased);
+	Count (&Encryptions, 1);
+}
+
 static void ReleasePoolBuffer (void *queue, void *buffer)
 {
 	CHECK (queue == &Queue);
@@ -533,14 +650,115 @@ static void CompleteHostRead (TestIrp *test)
 	CurrentIrql = irql;
 }
 
+// Completes the IRP of a direct write as the IO manager does for the host device
+static void CompleteHostWrite (TestIrp *test)
+{
+	PIRP hostIrp = test->HostIrp;
+	PIO_STACK_LOCATION hostSp = IoGetCurrentIrpStackLocation (hostIrp);
+	ULONG length = hostSp->Parameters.Write.Length;
+	PIO_COMPLETION_ROUTINE routine = hostSp->CompletionRoutine;
+	PVOID context = hostSp->Context;
+	KIRQL irql = CurrentIrql;
+
+	if (HostFails)
+	{
+		hostIrp->IoStatus.Status = HostFailure;
+		hostIrp->IoStatus.Information = 0;
+
+		if (IoIsErrorUserInduced (HostFailure) && hostIrp->Tail.Overlay.Thread)
+			hostIrp->Tail.Overlay.Thread->DeviceToVerify = &HostDevice;
+	}
+	else
+	{
+		DiskIo (TRUE, hostIrp->MdlAddress->StartVa, (uint32) ((hostSp->Parameters.Write.ByteOffset.QuadPart - DATA_OFFSET) / UNIT), length / UNIT);
+		hostIrp->IoStatus.Status = STATUS_SUCCESS;
+		hostIrp->IoStatus.Information = HostTransfersLess ? length - UNIT : length;
+	}
+
+	++hostIrp->CurrentLocation;
+	CHECK (routine != NULL);
+
+	// The completion routine frees the IRP
+	CurrentIrql = DISPATCH_LEVEL;
+	InHostCompletion = TRUE;
+	CHECK (routine (NULL, hostIrp, context) == STATUS_MORE_PROCESSING_REQUIRED);
+	InHostCompletion = FALSE;
+	CurrentIrql = irql;
+}
+
 static TestIrp *HostQueue;
+
+static NTSTATUS CallHostWrite (PDEVICE_OBJECT device, PIRP hostIrp)
+{
+	PIO_STACK_LOCATION hostSp, volumeSp;
+	TestIrp *test;
+
+	CHECK (device == &HostDevice);
+	CHECK (CurrentIrql <= APC_LEVEL);
+	CHECK (Queue.OutstandingIoCount >= 2 && Queue.RemoveLock.Count >= 2);
+	CHECK (hostIrp->CurrentLocation == device->StackSize + 1);
+
+	--hostIrp->CurrentLocation;
+	hostSp = IoGetCurrentIrpStackLocation (hostIrp);
+	CHECK (hostSp->CompletionRoutine != NULL);
+	test = CONTAINING_RECORD ((PIRP) hostSp->Context, TestIrp, Irp);
+	volumeSp = IoGetCurrentIrpStackLocation (&test->Irp);
+
+	CHECK (test->Write && !test->InPlace && volumeSp->PendingReturned);
+	CHECK (hostSp->MajorFunction == IRP_MJ_WRITE);
+	CHECK (hostSp->MinorFunction == IRP_MN_NORMAL);
+	CHECK (hostSp->Flags == SL_WRITE_THROUGH);
+	CHECK (hostSp->FileObject == (PFILE_OBJECT) &HostFileObject);
+	CHECK (hostSp->Parameters.Write.Key == 0);
+	CHECK (hostSp->Parameters.Write.Length == test->Units * UNIT);
+	CHECK (hostSp->Parameters.Write.ByteOffset.QuadPart == (LONGLONG) test->Unit * UNIT + DATA_OFFSET);
+	CHECK (hostIrp->Flags == IRP_NOCACHE && hostIrp->RequestorMode == KernelMode);
+	CHECK (hostIrp->Tail.Overlay.Thread == NULL);
+
+	// The host device receives a buffer of the driver, never that of the caller
+	CHECK (hostIrp->MdlAddress && hostIrp->MdlAddress->Allocated && hostIrp->MdlAddress->Mapped && !hostIrp->MdlAddress->Next);
+	CHECK (hostIrp->MdlAddress->ByteCount == test->Units * UNIT);
+	CHECK (hostIrp->MdlAddress->StartVa != test->Buffer);
+	CHECK (((ULONG_PTR) hostIrp->MdlAddress->StartVa & device->AlignmentRequirement) == 0);
+	CHECK (memcmp (test->Buffer, test->Plain, test->Units * UNIT) == 0);
+
+	// The volume must not have changed its own stack location
+	CHECK (volumeSp->Parameters.Write.ByteOffset.QuadPart == (LONGLONG) test->Unit * UNIT);
+	CHECK (volumeSp->Parameters.Write.Length == test->Units * UNIT);
+	CHECK (test->Irp.MdlAddress == &test->Mdl);
+
+	// The write is listed while the host device performs it
+	CHECK (Queue.DirectWriteCount >= 1 && Queue.DirectWriteCount <= VC_DIRECT_WRITE_MAX_IN_FLIGHT);
+
+	test->InPlace = TRUE;
+	test->HostIrp = hostIrp;
+	Count (&HostWrites, 1);
+
+	if (HostCompletesInCall)
+	{
+		CompleteHostWrite (test);
+		return STATUS_SUCCESS;
+	}
+
+	pthread_mutex_lock (&TestLock);
+	test->NextHost = HostQueue;
+	HostQueue = test;
+	++HostWaiting;
+	pthread_cond_broadcast (&TestChanged);
+	pthread_mutex_unlock (&TestLock);
+	return STATUS_PENDING;
+}
 
 static NTSTATUS IoCallDriver (PDEVICE_OBJECT device, PIRP irp)
 {
 	TestIrp *test = CONTAINING_RECORD (irp, TestIrp, Irp);
-	PIO_STACK_LOCATION volumeSp = IoGetCurrentIrpStackLocation (irp);
+	PIO_STACK_LOCATION volumeSp;
 	PIO_STACK_LOCATION hostSp;
 
+	if (irp->Allocated)
+		return CallHostWrite (device, irp);
+
+	volumeSp = IoGetCurrentIrpStackLocation (irp);
 	CHECK (device == &HostDevice);
 	CHECK (CurrentIrql <= APC_LEVEL);
 	CHECK (volumeSp->PendingReturned);
@@ -591,13 +809,15 @@ static void *HostThread (void *arg)
 		TestIrp *test;
 
 		pthread_mutex_lock (&TestLock);
-		while ((!HostQueue || HoldHost) && !ThreadsExit)
+		while ((!HostQueue || (HoldHost && HostPermits == 0)) && !ThreadsExit)
 			pthread_cond_wait (&TestChanged, &TestLock);
 		test = HostQueue;
 		if (test)
 		{
 			HostQueue = test->NextHost;
 			--HostWaiting;
+			if (HoldHost)
+				--HostPermits;
 		}
 		pthread_mutex_unlock (&TestLock);
 
@@ -605,7 +825,10 @@ static void *HostThread (void *arg)
 			return NULL;
 
 		Delay ();
-		CompleteHostRead (test);
+		if (test->Write)
+			CompleteHostWrite (test);
+		else
+			CompleteHostRead (test);
 	}
 }
 
@@ -626,7 +849,8 @@ static NTSTATUS TCCompleteDiskIrp (PIRP irp, NTSTATUS status, ULONG_PTR informat
 	CHECK (irp->CurrentLocation == IRP_STACK_LOCATIONS);
 	CHECK (irp->Stack[IRP_STACK_LOCATIONS - 1].PendingReturned);
 
-	// A read performed in place must be completed by a work item unless no work item could be obtained
+	// A read performed in place, or a direct write, must be completed by a work item unless no work item could be
+	// obtained
 	CHECK (!test->InPlace || IsWorkItemThread || FailWorkItemWait);
 
 	// The file system of the volume must not find the host device in the thread of its caller
@@ -650,6 +874,12 @@ static NTSTATUS TCCompleteDiskIrp (PIRP irp, NTSTATUS status, ULONG_PTR informat
 	}
 	else if (!NT_SUCCESS (status))
 		CHECK (information == 0);
+	else if (test->Write)
+		CHECK (information == test->Units * UNIT);
+
+	// The data of a write belongs to the caller
+	if (test->Write)
+		CHECK (memcmp (test->Buffer, test->Plain, test->Units * UNIT) == 0);
 
 	test->Status = status;
 	test->Information = information;
@@ -732,7 +962,7 @@ static void *CompletionThread (void *arg)
 		decryptions = Decryptions;
 		pthread_mutex_unlock (&TestLock);
 
-		ProcessCompletedInPlaceReads (&Queue);
+		ProcessCompletedHostRequests (&Queue);
 
 		// The thread must return to the queued requests after a batch of reads and must be woken for the next one
 		pthread_mutex_lock (&TestLock);
@@ -778,9 +1008,35 @@ static void *LegacyThread (void *arg)
 			item->Queue = &Queue;
 			item->OriginalIrp = &test->Irp;
 			item->Write = test->Write;
+			item->Flush = test->Flush;
 			item->OriginalLength = test->Units * UNIT;
 
-			Delay ();
+			// As MainThreadProc does before it processes a request
+			WaitForDirectWrites (&Queue, item->Flush, (uint64) test->Unit * UNIT, item->OriginalLength);
+
+			// The host device has completed every direct write that the request follows, and no such write is
+			// sent while the request is queued
+			for (int pass = 0; pass < 2; ++pass)
+			{
+				pthread_mutex_lock (&Queue.PendingWriteLock);
+				if (test->Flush)
+					CHECK (IsListEmpty (&Queue.DirectWriteList) && Queue.DirectWriteCount == 0);
+				else
+					CHECK (!IsRequestListed (&Queue.DirectWriteList, (uint64) test->Unit * UNIT, item->OriginalLength));
+				pthread_mutex_unlock (&Queue.PendingWriteLock);
+
+				if (pass == 0)
+					Delay ();
+			}
+
+			if (test->Flush)
+			{
+				// Counted first: the test may look at the counter as soon as the IRP is completed
+				Count (&LegacyCompleted, 1);
+				CompleteOriginalIrp (item, STATUS_SUCCESS, 0);
+				continue;
+			}
+
 			if (test->Write)
 			{
 				uint8 *data = malloc (test->Units * UNIT);
@@ -796,8 +1052,12 @@ static void *LegacyThread (void *arg)
 				Crypt (test->Buffer, test->Unit + DATA_OFFSET / UNIT, test->Units);
 			}
 
-			CompleteOriginalIrp (item, STATUS_SUCCESS, test->Units * UNIT);
+			pthread_mutex_lock (&Queue.PendingWriteLock);
+			CHECK (!IsRequestListed (&Queue.DirectWriteList, (uint64) test->Unit * UNIT, item->OriginalLength));
+			pthread_mutex_unlock (&Queue.PendingWriteLock);
+
 			Count (&LegacyCompleted, 1);
+			CompleteOriginalIrp (item, STATUS_SUCCESS, test->Units * UNIT);
 		}
 	}
 }
@@ -818,6 +1078,7 @@ static TestIrp *NewIrp (BOOL write, uint32 unit, uint32 units)
 	test->Units = units;
 	test->Mdl.StartVa = test->Buffer;
 	test->Mdl.ByteCount = units * UNIT;
+	test->Mdl.ReadOnly = write;
 	test->Irp.MdlAddress = &test->Mdl;
 	test->Irp.CurrentLocation = IRP_STACK_LOCATIONS;
 	test->Irp.Tail.Overlay.Thread = &CallerThread;
@@ -835,13 +1096,15 @@ static TestIrp *NewIrp (BOOL write, uint32 unit, uint32 units)
 static void FreeIrp (TestIrp *test)
 {
 	free (test->Buffer);
+	free (test->Plain);
 	free (test);
 }
 
-// Dispatches a request as TCDispatchQueueIRP does. Returns TRUE if a read is performed in place.
+// Dispatches a request as TCDispatchQueueIRP does. Returns TRUE if a read is performed in place or a write is sent
+// to the host device.
 static BOOL Dispatch (TestIrp *test)
 {
-	if (!test->Write && EncryptedIoQueueTryInPlaceRead (&Queue, &test->Irp))
+	if (test->Flush ? FALSE : test->Write ? EncryptedIoQueueTryDirectWrite (&Queue, &test->Irp) : EncryptedIoQueueTryInPlaceRead (&Queue, &test->Irp))
 	{
 		CHECK (test->InPlace);
 		return TRUE;
@@ -860,8 +1123,8 @@ static void WaitDone (TestIrp *test)
 	pthread_mutex_unlock (&TestLock);
 }
 
-// Writes a new version of the units through the queue
-static TestIrp *Write (uint32 unit, uint32 units)
+// Returns a write of a new version of the units. It must be dispatched before any other request to these units.
+static TestIrp *NewWrite (uint32 unit, uint32 units)
 {
 	TestIrp *test = NewIrp (TRUE, unit, units);
 
@@ -871,6 +1134,31 @@ static TestIrp *Write (uint32 unit, uint32 units)
 		FillUnit (test->Buffer + i * UNIT, Version[unit + i]);
 	}
 
+	CHECK ((test->Plain = malloc (units * UNIT)) != NULL);
+	memcpy (test->Plain, test->Buffer, units * UNIT);
+	return test;
+}
+
+static TestIrp *WriteExpect (uint32 unit, uint32 units, BOOL expectDirect)
+{
+	TestIrp *test = NewWrite (unit, units);
+
+	CHECK (Dispatch (test) == expectDirect);
+	return test;
+}
+
+// Writes a new version of the units through the queue
+static TestIrp *Write (uint32 unit, uint32 units)
+{
+	return WriteExpect (unit, units, FALSE);
+}
+
+static TestIrp *Flush (void)
+{
+	TestIrp *test = NewIrp (FALSE, 0, 0);
+
+	test->Flush = TRUE;
+	IoGetCurrentIrpStackLocation (&test->Irp)->MajorFunction = IRP_MJ_FLUSH_BUFFERS;
 	CHECK (!Dispatch (test));
 	return test;
 }
@@ -884,6 +1172,15 @@ static TestIrp *Read (uint32 unit, uint32 units, BOOL expectInPlace)
 		test->MinVersion[i] = Version[unit + i];
 
 	CHECK (Dispatch (test) == expectInPlace);
+	return test;
+}
+
+// Queues a read that could be performed in place
+static TestIrp *QueuedRead (uint32 unit, uint32 units)
+{
+	TestIrp *test = NewIrp (FALSE, unit, units);
+
+	CHECK (EncryptedIoQueueAddIrp (&Queue, &test->Irp) == STATUS_PENDING);
 	return test;
 }
 
@@ -922,6 +1219,9 @@ static void StartQueue (void)
 	ExInitializeRundownProtection (&Queue.InPlaceReadKeyRundown);
 	InitializeListHead (&Queue.PendingWriteList);
 	pthread_mutex_init (&Queue.PendingWriteLock, NULL);
+	InitializeListHead (&Queue.DirectWriteList);
+	InitEvent (&Queue.DirectWriteCompletedEvent, 0);
+	InitializeListHead (&Queue.PendingQueuedReadList);
 
 	InitializeListHead (&Queue.MainThreadQueue);
 	pthread_mutex_init (&Queue.MainThreadQueueLock, NULL);
@@ -945,7 +1245,7 @@ static void StartQueue (void)
 	memset (Disk, 0, sizeof (Disk));
 	Crypt (Disk, DATA_OFFSET / UNIT, DISK_UNITS);
 
-	HostCalls = HostWaiting = Decrypting = Decryptions = PoolDecryptions = LegacyCompleted = MaxBatch = 0;
+	HostPermits = HostCalls = HostWrites = HostWaiting = Decrypting = Decryptions = PoolDecryptions = Encrypting = Encryptions = LegacyCompleted = MaxBatch = 0;
 	Completed = 0;
 	KeysErased = FALSE;
 
@@ -970,6 +1270,12 @@ static int64 TotalBytesRead (void)
 	return __atomic_load_n (&Queue.TotalBytesRead, __ATOMIC_SEQ_CST);
 }
 
+static int64 TotalBytesWritten (void)
+{
+	WaitIdle ();
+	return __atomic_load_n (&Queue.TotalBytesWritten, __ATOMIC_SEQ_CST);
+}
+
 // All requests must have been completed
 static void StopQueue (void)
 {
@@ -981,6 +1287,10 @@ static void StopQueue (void)
 	CHECK (Queue.ActiveWorkItems == 0);
 	CHECK (Queue.PendingWriteCount == 0 && Queue.PendingWriteList.Flink == &Queue.PendingWriteList);
 	CHECK (Queue.PendingReadCount == 0);
+	CHECK (Queue.PendingQueuedReadCount == 0 && IsListEmpty (&Queue.PendingQueuedReadList));
+	CHECK (Queue.DirectWriteCount == 0 && IsListEmpty (&Queue.DirectWriteList));
+	CHECK (Queue.PendingFlushCount == 0);
+	CHECK (Allocations == 0 && AllocatedMdls == 0 && AllocatedIrps == 0);
 	CHECK (Queue.InPlaceReadQueue.Flink == &Queue.InPlaceReadQueue);
 	CHECK (Queue.InPlaceReadKeyRundown.Count == 0);
 	CHECK (Queue.WorkItemSemaphore.Count == WORK_ITEMS);
@@ -1215,6 +1525,449 @@ static void TestHostFailure (void)
 	StopQueue ();
 }
 
+static void *BlockInPlaceReads (void *arg)
+{
+	(void) arg;
+	EncryptedIoQueueBlockInPlaceReads (&Queue);
+	KeysErased = TRUE;
+	return NULL;
+}
+
+static void TestDirectWrite (BOOL hostCompletesInCall)
+{
+	StartQueue ();
+	Queue.DirectWritesAllowed = TRUE;
+	HostCompletesInCall = hostCompletesInCall;
+
+	// The write is encrypted by the caller and performed by the host device; a later read returns its data
+	Finish (WriteExpect (8, 4, TRUE), STATUS_SUCCESS);
+	CHECK (HostWrites == 1 && Encryptions == 1 && LegacyCompleted == 0);
+	CHECK (TotalBytesWritten () == 4 * UNIT && TotalBytesRead () == 0);
+	Finish (Read (6, 8, TRUE), STATUS_SUCCESS);
+
+	// Only a write up to the limit is sent to the host device
+	Finish (WriteExpect (0, VC_DIRECT_WRITE_MAX_LENGTH / UNIT, TRUE), STATUS_SUCCESS);
+	Finish (WriteExpect (0, VC_DIRECT_WRITE_MAX_LENGTH / UNIT + 1, FALSE), STATUS_SUCCESS);
+	CHECK (HostWrites == 2 && LegacyCompleted == 1);
+	Finish (Read (0, VC_DIRECT_WRITE_MAX_LENGTH / UNIT + 1, TRUE), STATUS_SUCCESS);
+
+	HostCompletesInCall = FALSE;
+	StopQueue ();
+}
+
+// Writes that must be queued. Unless the request is invalid, the queue then performs the write.
+static void TestDirectWriteEligibility (void)
+{
+	static const char *cases[] = {
+		"disabled", "irql", "stack", "minor function", "no mdl", "mdl chain", "short mdl", "empty", "long",
+		"length", "end", "negative", "sector length", "sector offset", "data unit offset", "buffered host", "start pending", "stop pending",
+		"suspend pending", "suspended", "keys erased", "keys erased meanwhile", "keys being erased", "remove lock", "remove lock of the irp",
+		"mapping", "buffer", "buffer alignment", "mdl", "irp", "completion routine", "queued write", "queued writes", "queued read",
+		"queued reads", "queued flush", "direct write", "direct writes", "read-ahead" };
+	MDL second = { 0 };
+
+	for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); ++i)
+	{
+		enum { MAX_OTHERS = 40 };
+		const char *name = cases[i];
+		TestIrp *write, *others[MAX_OTHERS] = { 0 };
+		PIO_STACK_LOCATION irpSp;
+		int otherCount = 0, direct = 0;
+		BOOL valid = TRUE, keysErased = FALSE;
+
+		StartQueue ();
+		Queue.DirectWritesAllowed = TRUE;
+		SetHeld (&HoldLegacy, TRUE);
+		SetHeld (&HoldHost, TRUE);
+
+#define CASE(text) (strcmp (name, text) == 0)
+		// Requests dispatched before the write
+		if CASE ("queued write") { Queue.DirectWritesAllowed = FALSE; others[otherCount++] = Write (15, 4); }
+		else if CASE ("queued writes")
+		{
+			Queue.DirectWritesAllowed = FALSE;
+			while (otherCount <= VC_DIRECT_WRITE_MAX_QUEUED_REQUESTS)
+				others[otherCount++] = Write (32, 1);
+		}
+		else if CASE ("queued read") others[otherCount++] = QueuedRead (4, 5);
+		else if CASE ("queued reads")
+		{
+			while (otherCount <= VC_DIRECT_WRITE_MAX_QUEUED_REQUESTS)
+				others[otherCount++] = QueuedRead (32, 1);
+		}
+		else if CASE ("queued flush") others[otherCount++] = Flush ();
+		else if CASE ("direct write") { others[otherCount++] = WriteExpect (15, 1, TRUE); direct = 1; }
+		else if CASE ("direct writes")
+		{
+			for (; otherCount < VC_DIRECT_WRITE_MAX_IN_FLIGHT; ++otherCount, ++direct)
+				others[otherCount] = WriteExpect (32 + (uint32) otherCount, 1, TRUE);
+		}
+		Queue.DirectWritesAllowed = TRUE;
+
+		write = NewWrite (8, 8);
+		irpSp = IoGetCurrentIrpStackLocation (&write->Irp);
+
+		if CASE ("disabled") Queue.DirectWritesAllowed = FALSE;
+		else if CASE ("irql") CurrentIrql = DISPATCH_LEVEL;
+		else if CASE ("stack") RemainingStackSize = VC_INPLACE_READ_MIN_STACK_SIZE - 1;
+		else if CASE ("minor function") { irpSp->MinorFunction = IRP_MN_MDL; valid = FALSE; }
+		else if CASE ("no mdl") { write->Irp.MdlAddress = NULL; valid = FALSE; }
+		else if CASE ("mdl chain") { write->Mdl.Next = &second; valid = FALSE; }
+		else if CASE ("short mdl") { write->Mdl.ByteCount -= 1; valid = FALSE; }
+		else if CASE ("empty") { irpSp->Parameters.Write.Length = 0; valid = FALSE; }
+		else if CASE ("long")
+		{
+			FreeIrp (write);
+			write = NewWrite (8, VC_DIRECT_WRITE_MAX_LENGTH / UNIT + 1);
+		}
+		else if CASE ("length") { irpSp->Parameters.Write.Length -= 1; valid = FALSE; }
+		else if CASE ("end") { irpSp->Parameters.Write.ByteOffset.QuadPart = (DISK_UNITS - 7) * UNIT; valid = FALSE; }
+		else if CASE ("negative") { irpSp->Parameters.Write.ByteOffset.QuadPart = -8 * UNIT; valid = FALSE; }
+		else if CASE ("sector length") { Queue.InPlaceReadSectorSize = 4096; irpSp->Parameters.Write.Length = 4 * UNIT; valid = FALSE; }
+		else if CASE ("sector offset") { Queue.InPlaceReadSectorSize = 4096; irpSp->Parameters.Write.ByteOffset.QuadPart = 12 * UNIT; valid = FALSE; }
+		else if CASE ("data unit offset")
+		{
+			Queue.InPlaceReadDataOffset = DATA_OFFSET + UNIT / 2;
+			irpSp->Parameters.Write.ByteOffset.QuadPart += UNIT / 2;
+			valid = FALSE;
+		}
+		else if CASE ("buffered host") HostDevice.Flags = 0;
+		else if CASE ("start pending") Queue.StartPending = TRUE;
+		else if CASE ("stop pending") Queue.StopPending = TRUE;
+		else if CASE ("suspend pending") Queue.SuspendPending = TRUE;
+		else if CASE ("suspended") Queue.Suspended = TRUE;
+		else if CASE ("keys erased") Queue.ThreadBlockReadWrite = TRUE;
+		else if CASE ("keys erased meanwhile") SetDuringMapping = &Queue.ThreadBlockReadWrite;
+		else if CASE ("keys being erased") { EncryptedIoQueueBlockInPlaceReads (&Queue); keysErased = TRUE; }
+		else if CASE ("remove lock") FailRemoveLock = TRUE;
+		else if CASE ("remove lock of the irp") RemoveLockLimit = 1;	// Only the dispatch routine acquires it
+		else if CASE ("mapping") FailMapping = TRUE;
+		else if CASE ("buffer") FailAllocation = TRUE;
+		else if CASE ("buffer alignment") { HostDevice.AlignmentRequirement = 0xfff; MisalignAllocation = TRUE; }
+		else if CASE ("mdl") FailMdl = TRUE;
+		else if CASE ("irp") FailIrp = TRUE;
+		else if CASE ("completion routine") FailCompletionRoutine = TRUE;
+		else if CASE ("read-ahead") CHECK (SetReadAheadRange (&Queue, DATA_OFFSET + 15 * UNIT, 4 * UNIT));
+		else CHECK (otherCount > 0);
+#undef CASE
+
+		if (EncryptedIoQueueTryDirectWrite (&Queue, &write->Irp))
+		{
+			fprintf (stderr, "sent to the host device: %s\n", name);
+			_exit (1);
+		}
+
+		CHECK (HostWrites == direct && !write->InPlace);
+		CHECK (Queue.OutstandingIoCount == otherCount && Queue.RemoveLock.Count == otherCount);
+		CHECK (Queue.DirectWriteCount == direct);
+		CHECK (Allocations == direct && AllocatedMdls == direct && AllocatedIrps == direct);
+		CHECK (Queue.InPlaceReadKeyRundown.Count == 0);
+		CHECK (!write->Irp.Stack[IRP_STACK_LOCATIONS - 1].PendingReturned);
+		CHECK (write->Irp.CurrentLocation == IRP_STACK_LOCATIONS);
+		CHECK (memcmp (write->Buffer, write->Plain, write->Units * UNIT) == 0);
+
+		CurrentIrql = 0;
+		RemainingStackSize = 16 * 1024;
+		SetDuringMapping = NULL;
+		FailRemoveLock = FailMapping = FailCompletionRoutine = FailAllocation = MisalignAllocation = FailMdl = FailIrp = FALSE;
+		RemoveLockLimit = INT_MAX;
+		Queue.StartPending = Queue.StopPending = Queue.SuspendPending = Queue.Suspended = Queue.ThreadBlockReadWrite = FALSE;
+		HostDevice.Flags = DO_DIRECT_IO;
+
+		// The queue performs the write that was not sent to the host device
+		if (valid)
+			CHECK (EncryptedIoQueueAddIrp (&Queue, &write->Irp) == STATUS_PENDING);
+
+		SetHeld (&HoldLegacy, FALSE);
+		SetHeld (&HoldHost, FALSE);
+
+		while (otherCount > 0)
+			Finish (others[--otherCount], STATUS_SUCCESS);
+
+		if (valid)
+		{
+			uint32 unit = write->Unit, units = write->Units;
+
+			Finish (write, STATUS_SUCCESS);
+			Finish (Read (unit, units, TRUE), keysErased ? STATUS_DEVICE_BUSY : STATUS_SUCCESS);
+		}
+		else
+			FreeIrp (write);
+
+		StopQueue ();
+	}
+
+	// A write at the limits is sent to the host device
+	StartQueue ();
+	Queue.DirectWritesAllowed = TRUE;
+	HostDevice.AlignmentRequirement = 0xfff;
+	Queue.InPlaceReadSectorSize = 4096;
+	RemainingStackSize = VC_INPLACE_READ_MIN_STACK_SIZE;
+	CurrentIrql = APC_LEVEL;
+	Finish (WriteExpect (DISK_UNITS - 8, 8, TRUE), STATUS_SUCCESS);
+	CurrentIrql = 0;
+	Finish (WriteExpect (0, 8, TRUE), STATUS_SUCCESS);
+	StopQueue ();
+}
+
+static void TestDirectWriteOrdering (void)
+{
+	TestIrp *direct, *read, *write, *other, *otherRead, *flush, *queuedRead, *queuedWrite, *a, *b, *c;
+	TestIrp *inFlight[VC_DIRECT_WRITE_MAX_IN_FLIGHT];
+
+	StartQueue ();
+	Queue.DirectWritesAllowed = TRUE;
+
+	// Requests that overlap a write being performed by the host device are queued and not processed before the host
+	// device has completed that write. Other requests are not held up.
+	SetHeld (&HoldHost, TRUE);
+	direct = WriteExpect (8, 4, TRUE);
+	WaitFor (&HostWaiting, 1);
+	CHECK (Queue.DirectWriteCount == 1);
+
+	read = Read (11, 4, FALSE);
+	write = WriteExpect (7, 2, FALSE);
+	other = WriteExpect (12, 4, FALSE);		// Overlaps the queued read
+	otherRead = Read (0, 7, TRUE);
+	a = WriteExpect (20, 4, TRUE);			// Ends where the next one starts
+	b = WriteExpect (24, 4, TRUE);
+	usleep (20000);
+	CHECK (LegacyCompleted == 0 && !read->Done && !write->Done && !other->Done);
+	CHECK (Queue.DirectWriteCount == 3);
+
+	SetHeld (&HoldHost, FALSE);
+	Finish (direct, STATUS_SUCCESS);
+	Finish (read, STATUS_SUCCESS);
+	Finish (write, STATUS_SUCCESS);
+	Finish (other, STATUS_SUCCESS);
+	Finish (otherRead, STATUS_SUCCESS);
+	Finish (a, STATUS_SUCCESS);
+	Finish (b, STATUS_SUCCESS);
+
+	// The data of the queued writes replaced that of the direct write
+	Finish (Read (6, 12, TRUE), STATUS_SUCCESS);
+
+	// A flush follows every write dispatched before it, and no write is sent to the host device while it is queued
+	SetHeld (&HoldHost, TRUE);
+	direct = WriteExpect (30, 2, TRUE);
+	WaitFor (&HostWaiting, 1);
+	flush = Flush ();
+	CHECK (Queue.PendingFlushCount == 1);
+	write = WriteExpect (40, 2, FALSE);
+	usleep (20000);
+	CHECK (!flush->Done && !write->Done);
+	SetHeld (&HoldHost, FALSE);
+	Finish (direct, STATUS_SUCCESS);
+	Finish (flush, STATUS_SUCCESS);
+	Finish (write, STATUS_SUCCESS);
+	CHECK (Queue.PendingFlushCount == 0);
+	Finish (WriteExpect (40, 2, TRUE), STATUS_SUCCESS);
+
+	// A write does not overtake a queued request that it overlaps
+	SetHeld (&HoldLegacy, TRUE);
+	queuedRead = QueuedRead (0, 8);
+	CHECK (Queue.PendingQueuedReadCount == 1);
+	Queue.DirectWritesAllowed = FALSE;
+	queuedWrite = Write (16, 4);
+	Queue.DirectWritesAllowed = TRUE;
+
+	a = WriteExpect (7, 2, FALSE);
+	b = WriteExpect (19, 4, FALSE);
+	c = WriteExpect (9, 7, TRUE);			// Between the queued read and the queued write
+	Finish (c, STATUS_SUCCESS);
+	CHECK (!queuedRead->Done && !queuedWrite->Done && !a->Done);
+
+	SetHeld (&HoldLegacy, FALSE);
+	Finish (queuedRead, STATUS_SUCCESS);
+	Finish (queuedWrite, STATUS_SUCCESS);
+	Finish (a, STATUS_SUCCESS);
+	Finish (b, STATUS_SUCCESS);
+	CHECK (Queue.PendingQueuedReadCount == 0);
+	Finish (Read (0, 24, TRUE), STATUS_SUCCESS);
+
+	// The IO thread does not read ahead a range that a direct write is pending on, and no write to the range of the
+	// read-ahead buffer is sent to the host device
+	SetHeld (&HoldHost, TRUE);
+	direct = WriteExpect (50, 4, TRUE);
+	WaitFor (&HostWaiting, 1);
+	CHECK (!SetReadAheadRange (&Queue, DATA_OFFSET + 53 * UNIT, 4 * UNIT));
+	CHECK (!SetReadAheadRange (&Queue, DATA_OFFSET + 47 * UNIT, 4 * UNIT));
+	CHECK (SetReadAheadRange (&Queue, DATA_OFFSET + 46 * UNIT, 4 * UNIT));
+	CHECK (SetReadAheadRange (&Queue, DATA_OFFSET + 54 * UNIT, 4 * UNIT));
+	CHECK (Queue.ReadAheadOffset.QuadPart == DATA_OFFSET + 54 * UNIT && Queue.ReadAheadLength == 4 * UNIT);
+	a = WriteExpect (57, 1, FALSE);			// The last unit of the range
+	b = WriteExpect (58, 2, TRUE);
+	SetHeld (&HoldHost, FALSE);
+	Finish (direct, STATUS_SUCCESS);
+	Finish (a, STATUS_SUCCESS);
+	Finish (b, STATUS_SUCCESS);
+	CHECK (SetReadAheadRange (&Queue, 0, 0));
+	Finish (WriteExpect (54, 4, TRUE), STATUS_SUCCESS);
+
+	// A queued request waits for every direct write it overlaps
+	SetHeld (&HoldHost, TRUE);
+	a = WriteExpect (60, 2, TRUE);
+	b = WriteExpect (62, 2, TRUE);
+	WaitFor (&HostWaiting, 2);
+	read = Read (61, 2, FALSE);
+	Count (&HostPermits, 1);
+	WaitDone (b);
+	usleep (20000);
+	CHECK (!a->Done && !read->Done);
+	SetHeld (&HoldHost, FALSE);
+	Finish (a, STATUS_SUCCESS);
+	Finish (b, STATUS_SUCCESS);
+	Finish (read, STATUS_SUCCESS);
+
+	// The number of writes pending on the host device is bounded
+	SetHeld (&HoldHost, TRUE);
+	for (uint32 i = 0; i < VC_DIRECT_WRITE_MAX_IN_FLIGHT; ++i)
+		inFlight[i] = WriteExpect (100 + i, 1, TRUE);
+	write = WriteExpect (200, 1, FALSE);
+	SetHeld (&HoldHost, FALSE);
+	for (uint32 i = 0; i < VC_DIRECT_WRITE_MAX_IN_FLIGHT; ++i)
+		Finish (inFlight[i], STATUS_SUCCESS);
+	Finish (write, STATUS_SUCCESS);
+
+	StopQueue ();
+}
+
+static void TestDirectWriteFailure (void)
+{
+	TestIrp *write, *nested;
+
+	StartQueue ();
+	Queue.DirectWritesAllowed = TRUE;
+
+	HostFails = TRUE;
+	Finish (WriteExpect (0, 8, TRUE), STATUS_UNSUCCESSFUL);
+	HostFails = FALSE;
+
+	HostTransfersLess = TRUE;
+	Finish (WriteExpect (0, 8, TRUE), STATUS_END_OF_FILE);
+	HostTransfersLess = FALSE;
+
+	// The host device records itself in the thread of an IRP. The IRP of a direct write has none.
+	HostFails = TRUE;
+	HostFailure = STATUS_IO_TIMEOUT;
+	Finish (WriteExpect (0, 8, TRUE), STATUS_IO_TIMEOUT);
+	HostFailure = STATUS_UNSUCCESSFUL;
+	HostFails = FALSE;
+
+	CHECK (HostWrites == 3 && TotalBytesWritten () == 0);
+
+	// No work item can be obtained
+	FailWorkItemWait = TRUE;
+	Finish (WriteExpect (0, 8, TRUE), STATUS_SUCCESS);
+	CHECK (TotalBytesWritten () == 8 * UNIT && TotalBytesRead () == 0);
+	FailWorkItemWait = FALSE;
+
+	// A completion routine of an upper driver issues a read of the volume and waits for it
+	write = NewWrite (16, 4);
+	nested = NewIrp (FALSE, 32, 4);
+	write->Nested = nested;
+	CHECK (Dispatch (write));
+	Finish (write, STATUS_SUCCESS);
+	Finish (nested, STATUS_SUCCESS);
+
+	StopQueue ();
+}
+
+static void *DispatchWrite (void *arg)
+{
+	CHECK (Dispatch ((TestIrp *) arg));
+	return NULL;
+}
+
+static void *DispatchQueuedWrite (void *arg)
+{
+	CHECK (!Dispatch ((TestIrp *) arg));
+	return NULL;
+}
+
+// A write is linked to DirectWriteList only when it has been encrypted
+static void TestDirectWriteEncryption (void)
+{
+	TestIrp *encrypting, *queuedRead, *write;
+	pthread_t dispatcher;
+
+	StartQueue ();
+	Queue.DirectWritesAllowed = TRUE;
+
+	// The main thread does not wait for a write that is being encrypted, whatever the priority of the thread that
+	// encrypts it: a flush is not held up
+	SetHeld (&HoldEncryption, TRUE);
+	encrypting = NewWrite (0, 8);
+	CHECK (pthread_create (&dispatcher, NULL, DispatchWrite, encrypting) == 0);
+	WaitFor (&Encrypting, 1);
+	CHECK (Queue.DirectWriteCount == 0 && IsListEmpty (&Queue.DirectWriteList));
+	Finish (Flush (), STATUS_SUCCESS);
+
+	SetHeld (&HoldEncryption, FALSE);
+	pthread_join (dispatcher, NULL);
+	Finish (encrypting, STATUS_SUCCESS);
+	CHECK (Encryptions == 1 && HostWrites == 1);
+
+	// A request that overlaps the write is queued while the write is being encrypted. The write is queued behind it.
+	SetHeld (&HoldLegacy, TRUE);
+	SetHeld (&HoldEncryption, TRUE);
+	encrypting = NewWrite (16, 8);
+	CHECK (pthread_create (&dispatcher, NULL, DispatchQueuedWrite, encrypting) == 0);
+	WaitFor (&Encrypting, 2);
+	queuedRead = QueuedRead (20, 8);
+
+	SetHeld (&HoldEncryption, FALSE);
+	pthread_join (dispatcher, NULL);
+	CHECK (Encryptions == 2 && HostWrites == 1 && Queue.DirectWriteCount == 0);
+
+	// A write that is queued anyway is not encrypted first
+	write = WriteExpect (24, 8, FALSE);
+	CHECK (Encryptions == 2);
+
+	SetHeld (&HoldLegacy, FALSE);
+	Finish (queuedRead, STATUS_SUCCESS);
+	Finish (encrypting, STATUS_SUCCESS);
+	Finish (write, STATUS_SUCCESS);
+	Finish (Read (16, 16, TRUE), STATUS_SUCCESS);
+
+	StopQueue ();
+}
+
+static void TestDirectWriteKeyErasure (void)
+{
+	TestIrp *encrypting, *later;
+	pthread_t dispatcher, eraser;
+
+	StartQueue ();
+	Queue.DirectWritesAllowed = TRUE;
+
+	// The keys are erased while a write is being encrypted
+	SetHeld (&HoldEncryption, TRUE);
+	encrypting = NewWrite (0, 8);
+	CHECK (pthread_create (&dispatcher, NULL, DispatchWrite, encrypting) == 0);
+	WaitFor (&Encrypting, 1);
+
+	Queue.ThreadBlockReadWrite = TRUE;
+	CHECK (pthread_create (&eraser, NULL, BlockInPlaceReads, NULL) == 0);
+	usleep (20000);
+	CHECK (!KeysErased);
+
+	SetHeld (&HoldEncryption, FALSE);
+	pthread_join (dispatcher, NULL);
+	pthread_join (eraser, NULL);
+	Finish (encrypting, STATUS_SUCCESS);
+
+	// No data is encrypted from now on: the queue, which fails the write, receives it
+	later = NewWrite (8, 8);
+	CHECK (!EncryptedIoQueueTryDirectWrite (&Queue, &later->Irp));
+	Queue.ThreadBlockReadWrite = FALSE;
+	CHECK (!EncryptedIoQueueTryDirectWrite (&Queue, &later->Irp));
+	CHECK (Encryptions == 1 && HostWrites == 1);
+	FreeIrp (later);
+
+	StopQueue ();
+}
+
 static void TestPendingWrites (void)
 {
 	TestIrp *write, *queuedRead, *reads[6];
@@ -1253,14 +2006,6 @@ static void TestPendingWrites (void)
 
 	CHECK (HostCalls == 3);
 	StopQueue ();
-}
-
-static void *BlockInPlaceReads (void *arg)
-{
-	(void) arg;
-	EncryptedIoQueueBlockInPlaceReads (&Queue);
-	KeysErased = TRUE;
-	return NULL;
 }
 
 static void TestKeyErasure (void)
@@ -1379,14 +2124,17 @@ static void TestBatch (void)
 	StopQueue ();
 }
 
-// Each read must return the versions that were queued for writing before it, or later ones
-static void TestRandom (void)
+// Each read must return the versions that were dispatched for writing before it, or later ones, and the disk must
+// hold the versions dispatched last
+static void TestRandom (BOOL directWrites)
 {
 	enum { REQUESTS = 6000, WINDOW = 24 };
 	TestIrp *window[WINDOW] = { 0 };
-	int inPlace = 0, queued = 0;
+	TestIrp *final;
+	int inPlace = 0, queued = 0, direct = 0, queuedWrites = 0;
 
 	StartQueue ();
+	Queue.DirectWritesAllowed = directWrites;
 	RandomDelays = TRUE;
 
 	for (int i = 0; i < REQUESTS; ++i)
@@ -1398,8 +2146,16 @@ static void TestRandom (void)
 		if (window[slot])
 			Finish (window[slot], STATUS_SUCCESS);
 
-		if (arc4random_uniform (4) == 0)
-			window[slot] = Write (unit, units);
+		if (arc4random_uniform (64) == 0)
+			window[slot] = Flush ();
+		else if (arc4random_uniform (directWrites ? 2 : 4) == 0)
+		{
+			window[slot] = NewWrite (unit, units);
+			if (Dispatch (window[slot]))
+				++direct;
+			else
+				++queuedWrites;
+		}
 		else
 		{
 			TestIrp *read = NewIrp (FALSE, unit, units);
@@ -1422,16 +2178,30 @@ static void TestRandom (void)
 	for (int i = 0; i < WINDOW; ++i)
 		Finish (window[i], STATUS_SUCCESS);
 
+	// Overlapping writes reached the disk in the order of their dispatch
+	final = NewIrp (FALSE, 0, RANDOM_DISK_UNITS);
+	Dispatch (final);
+	WaitDone (final);
+	CHECK (final->Status == STATUS_SUCCESS);
+	for (uint32 u = 0; u < RANDOM_DISK_UNITS; ++u)
+	{
+		uint32 version;
+		memcpy (&version, final->Buffer + u * UNIT, sizeof (version));
+		CHECK (version == Version[u]);
+	}
+	FreeIrp (final);
+
 	RandomDelays = FALSE;
 	StopQueue ();
 
 	CHECK (inPlace > REQUESTS / 20 && queued > REQUESTS / 20);
-	printf ("%d in place, %d queued, ", inPlace, queued);
+	CHECK (directWrites ? (direct > REQUESTS / 20 && queuedWrites > REQUESTS / 50) : direct == 0);
+	printf ("%d in place, %d queued, %d written directly, %d queued for writing, ", inPlace, queued, direct, queuedWrites);
 }
 
 int main (void)
 {
-	alarm (300);
+	alarm (TEST_TIMEOUT);
 	TestRead (FALSE);
 	TestRead (TRUE);
 	TestSequentialReads ();
@@ -1442,7 +2212,15 @@ int main (void)
 	TestReentrantCompletion ();
 	TestWorkItems ();
 	TestBatch ();
-	TestRandom ();
+	TestDirectWrite (FALSE);
+	TestDirectWrite (TRUE);
+	TestDirectWriteEligibility ();
+	TestDirectWriteOrdering ();
+	TestDirectWriteFailure ();
+	TestDirectWriteEncryption ();
+	TestDirectWriteKeyErasure ();
+	TestRandom (FALSE);
+	TestRandom (TRUE);
 	printf ("ok\n");
 	return 0;
 }
