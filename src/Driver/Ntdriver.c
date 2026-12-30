@@ -719,6 +719,13 @@ NTSTATUS TCDispatchQueueIRP (PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		{
 		case IRP_MJ_READ:
 		case IRP_MJ_WRITE:
+			if (irpSp->MajorFunction == IRP_MJ_READ
+				? EncryptedIoQueueTryInPlaceRead (&Extension->Queue, Irp)
+				: EncryptedIoQueueTryDirectWrite (&Extension->Queue, Irp))
+			{
+				return STATUS_PENDING;
+			}
+
 			ntStatus = EncryptedIoQueueAddIrp (&Extension->Queue, Irp);
 
 			if (ntStatus != STATUS_PENDING)
@@ -3377,6 +3384,24 @@ BOOL IsDeviceName(wchar_t wszVolume[TC_MAX_PATH])
 		return FALSE;
 }
 
+// Returns TRUE if no file system is mounted on the host device, which is then accessed through the RAW file system
+static BOOL IsHostFileSystemRaw (PFILE_OBJECT hostFileObject)
+{
+	static const WCHAR raw[] = L"RAW";
+	struct
+	{
+		FILE_FS_ATTRIBUTE_INFORMATION Attributes;
+		WCHAR Name[16];
+	} info;
+	ULONG length;
+
+	if (!NT_SUCCESS (IoQueryVolumeInformation (hostFileObject, FileFsAttributeInformation, sizeof (info), &info, &length)))
+		return FALSE;
+
+	return info.Attributes.FileSystemNameLength == sizeof (raw) - sizeof (WCHAR)
+		&& memcmp (info.Attributes.FileSystemName, raw, sizeof (raw) - sizeof (WCHAR)) == 0;
+}
+
 /* VolumeThreadProc does all the work of processing IRP's, and dispatching them
    to either the ReadWrite function or the DeviceControl function */
 VOID VolumeThreadProc (PVOID Context)
@@ -3447,6 +3472,44 @@ VOID VolumeThreadProc (PVOID Context)
 		Extension->Queue.SecurityClientContext = &Extension->SecurityClientContext;
 	else
 		Extension->Queue.SecurityClientContext = NULL;
+
+	// In-place reads require a device-hosted volume whose whole data area is encrypted with the volume keys and
+	// a host device on which no file system is mounted. On a host device with a live file system, the handle of
+	// the queue has been granted extended access (see TCOpenVolume), whereas an in-place read would be sent to
+	// that file system on the file object used for device IO control requests.
+	// Removable host media keep using the queue only, so that a media change (STATUS_VERIFY_REQUIRED) is handled
+	// in the IO thread as before.
+	// The volume device is not yet accessible to other drivers, so its stack size can still be raised: every IRP
+	// sent to the volume then has a stack location for each device of the host device stack.
+	Extension->Queue.InPlaceReadFileObject = NULL;
+	Extension->Queue.DirectWritesAllowed = FALSE;
+
+	if (Extension->bRawDevice
+		&& !Extension->Queue.bSupportPartialEncryption
+		&& !Extension->cryptoInfo->bPartitionInInactiveSysEncScope
+		&& Extension->HostBytesPerSector >= ENCRYPTION_DATA_UNIT_SIZE
+		&& (Extension->HostBytesPerSector & (Extension->HostBytesPerSector - 1)) == 0
+		&& !(Extension->pfoDeviceFile->DeviceObject->Characteristics & FILE_REMOVABLE_MEDIA)
+		&& Extension->pFsdDevice->StackSize < MAXCHAR
+		&& IsHostFileSystemRaw (Extension->pfoDeviceFile))
+	{
+		if (DeviceObject->StackSize <= Extension->pFsdDevice->StackSize)
+			DeviceObject->StackSize = (CCHAR) (Extension->pFsdDevice->StackSize + 1);
+
+		Extension->Queue.InPlaceReadSectorSize = Extension->HostBytesPerSector;
+		Extension->Queue.InPlaceReadDataOffset = Extension->cryptoInfo->hiddenVolume
+			? Extension->cryptoInfo->hiddenVolumeOffset
+			: Extension->cryptoInfo->volDataAreaOffset;
+		Extension->Queue.InPlaceReadFileObject = Extension->pfoDeviceFile;
+
+		// The writes of an outer volume whose hidden volume is protected keep using the queue only: the main
+		// thread decides for one write after the other whether it is denied and whether all later ones are.
+		// So do all writes if the keys are encrypted in RAM: encrypting the data would need a copy of the keys
+		// on the stack of the caller.
+		Extension->Queue.DirectWritesAllowed = !Extension->bReadOnly
+			&& !Extension->cryptoInfo->bProtectHiddenVolume
+			&& !IsRamEncryptionEnabled();
+	}
 
 	pThreadBlock->ntCreateStatus = EncryptedIoQueueStart (&Extension->Queue);
 
